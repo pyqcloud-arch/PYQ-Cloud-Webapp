@@ -13,27 +13,25 @@ export async function POST(request) {
 
   const { data: plan, error } = await auth.database.from("membership_plans").select("*").eq("id", body.planId).eq("active", true).maybeSingle();
   if (error || !plan) return adminResponse({ error: "This membership plan is unavailable." }, 404);
-  if (!plan.razorpay_plan_id) return adminResponse({ error: "This plan has not been synced to Razorpay." }, 503);
 
   try {
     const razorpay = getRazorpay();
-    const subscription = await razorpay.subscriptions.create({
-      plan_id: plan.razorpay_plan_id,
-      total_count: plan.period === "yearly" ? 10 : 120,
-      customer_notify: 1,
-      quantity: 1,
-      notes: { user_id: auth.profileId, plan_id: plan.id },
+    const order = await razorpay.orders.create({
+      amount: plan.amount_paise,
+      currency: "INR",
+      receipt: `membership_${auth.profileId}_${Date.now()}`.slice(0, 40),
+      notes: { user_id: auth.profileId, plan_id: plan.id, period: plan.period },
     });
     const { data: membership, error: membershipError } = await auth.database.from("memberships").insert({
       user_id: auth.profileId,
       plan_id: plan.id,
-      razorpay_subscription_id: subscription.id,
+      razorpay_order_id: order.id,
       status: "pending",
     }).select("id").single();
-    if (membershipError) throw new Error("Subscription was created but could not be saved.");
+    if (membershipError) throw new Error("Payment order was created but could not be saved.");
 
     return adminResponse({
-      subscriptionId: subscription.id,
+      orderId: order.id,
       membershipId: membership.id,
       keyId: process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
       planName: plan.name,
