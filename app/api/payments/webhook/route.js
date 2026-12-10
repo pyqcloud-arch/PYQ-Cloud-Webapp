@@ -57,10 +57,14 @@ export async function POST(request) {
       }, { onConflict: "razorpay_payment_id" });
       if (paymentError) return NextResponse.json({ error: "Could not save payment." }, { status: 500 });
 
-      const start = membership.status === "active" ? new Date(membership.starts_at || now) : now;
-      const end = membership.status === "active" && membership.ends_at && new Date(membership.ends_at) > now
-        ? addPeriod(new Date(membership.ends_at), membership.plans?.period)
-        : addPeriod(start, membership.plans?.period);
+      const { data: priorMembership, error: priorMembershipError } = await database.from("memberships").select("ends_at")
+        .eq("user_id", membership.user_id).eq("status", "active").neq("id", membership.id)
+        .gt("ends_at", now.toISOString()).order("ends_at", { ascending: false }).limit(1).maybeSingle();
+      if (priorMembershipError) return NextResponse.json({ error: "Could not load current membership." }, { status: 500 });
+      const start = membership.status === "active" && membership.ends_at && new Date(membership.ends_at) > now
+        ? new Date(membership.ends_at)
+        : priorMembership?.ends_at && new Date(priorMembership.ends_at) > now ? new Date(priorMembership.ends_at) : now;
+      const end = addPeriod(start, membership.plans?.period);
       const { error: membershipError } = await database.from("memberships").update({
         status: "active", starts_at: start.toISOString(), ends_at: end.toISOString(), updated_at: now.toISOString(),
       }).eq("id", membership.id);
