@@ -53,7 +53,8 @@ begin
   perform pg_advisory_xact_lock(hashtextextended(p_user_id::text, 0));
 
   select * into v_plan from public.membership_plans where id = p_plan_id;
-  if not found or v_plan.period <> p_plan_key then
+  -- Existing production CHECK requires title case billing-period keys.
+  if not found or initcap(v_plan.period) <> p_plan_key then
     raise exception 'Payment does not match an active membership plan';
   end if;
 
@@ -90,7 +91,7 @@ begin
     user_id, plan_id, plan_key, amount_paise, currency, status,
     razorpay_order_id, razorpay_payment_id, paid_at, created_at
   ) values (
-    p_user_id, p_plan_id, p_plan_key, p_amount_paise, p_currency, 'captured',
+    p_user_id, p_plan_id, initcap(v_plan.period), p_amount_paise, p_currency, 'captured',
     p_razorpay_order_id, p_razorpay_payment_id, p_paid_at, now()
   )
   on conflict (razorpay_order_id)
