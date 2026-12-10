@@ -60,7 +60,7 @@ begin
 
   select * into v_existing from public.membership_payments
   where razorpay_order_id = p_razorpay_order_id for update;
-  if found and v_existing.status = 'captured' then
+  if found and v_existing.status = 'paid' then
     select * into v_membership from public.memberships where user_id = p_user_id;
     if not found then raise exception 'Captured payment has no activated membership'; end if;
     return query select v_membership.id, v_membership.ends_at;
@@ -91,7 +91,7 @@ begin
     user_id, plan_id, plan_key, amount_paise, currency, status,
     razorpay_order_id, razorpay_payment_id, paid_at, created_at
   ) values (
-    p_user_id, p_plan_id, initcap(v_plan.period), p_amount_paise, p_currency, 'captured',
+    p_user_id, p_plan_id, initcap(v_plan.period), p_amount_paise, p_currency, 'paid',
     p_razorpay_order_id, p_razorpay_payment_id, p_paid_at, now()
   )
   on conflict (razorpay_order_id)
