@@ -43,11 +43,12 @@ export async function POST(request) {
 
     const { error: paymentError } = await auth.database.from("membership_payments").upsert({
       user_id: auth.profileId,
+      plan_id: plan.id,
       razorpay_order_id: order.id,
       plan_key: plan.period,
       amount_paise: plan.amount_paise,
       currency: "INR",
-      status: "created",
+      status: "pending",
     }, { onConflict: "razorpay_order_id" });
     if (paymentError) {
       console.error("[payments/create-order] Could not save Razorpay order", { code: paymentError.code, message: paymentError.message });
