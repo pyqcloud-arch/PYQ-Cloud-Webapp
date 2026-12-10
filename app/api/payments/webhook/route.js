@@ -44,7 +44,7 @@ export async function POST(request) {
       }
     }
     let { data: membership, error: lookupError } = await database.from("memberships")
-      .select("id,user_id,plan_id,status,starts_at,ends_at,plans:plan_id(period,amount_paise)")
+      .select("id,user_id,plan_id,status,starts_at,ends_at,plans:membership_plans!memberships_plan_id_fkey(period,amount_paise)")
       .eq("razorpay_order_id", payment.order_id).maybeSingle();
     if (lookupError) return NextResponse.json({ error: "Could not load membership." }, { status: 500 });
 
