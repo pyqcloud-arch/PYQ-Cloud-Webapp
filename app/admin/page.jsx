@@ -79,6 +79,9 @@ export default function AdminPage() {
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [catalogError, setCatalogError] = useState("");
   const [catalogDraft, setCatalogDraft] = useState({ subject: "", year: "" });
+  const [plans, setPlans] = useState([]);
+  const [plansBusy, setPlansBusy] = useState(false);
+  const [planDraft, setPlanDraft] = useState({ name: "", period: "monthly", amount: "", description: "" });
   const [users, setUsers] = useState([]);
   const [usersBusy, setUsersBusy] = useState(false);
   const [usersError, setUsersError] = useState("");
@@ -147,6 +150,13 @@ export default function AdminPage() {
     try { setCatalog(await request("/api/admin/catalog")); }
     catch (error) { setCatalogError(error.message); }
     finally { setCatalogBusy(false); }
+  }, [request]);
+
+  const loadPlans = useCallback(async () => {
+    setPlansBusy(true);
+    try { setPlans((await request("/api/admin/plans")).plans || []); }
+    catch (error) { setNotice(error.message); }
+    finally { setPlansBusy(false); }
   }, [request]);
 
   const loadHomeNote = useCallback(async () => {
@@ -226,6 +236,37 @@ export default function AdminPage() {
       setNotice(`${kind === "subject" ? "Subject" : "Year"} added to practice selection.`);
     } catch (error) { setCatalogError(error.message); }
     finally { setCatalogBusy(false); }
+  };
+
+  const savePlan = async (event) => {
+    event.preventDefault();
+    setPlansBusy(true);
+    try {
+      const result = await request("/api/admin/plans", {
+        method: "POST",
+        body: JSON.stringify({
+          name: planDraft.name,
+          period: planDraft.period,
+          amount: Number(planDraft.amount),
+          description: planDraft.description,
+          active: true,
+        }),
+      });
+      setNotice(`Plan synced to Razorpay: ${result.plan.razorpay_plan_id}`);
+      setPlanDraft({ name: "", period: "monthly", amount: "", description: "" });
+      await loadPlans();
+    } catch (error) { setNotice(error.message); }
+    finally { setPlansBusy(false); }
+  };
+
+  const updatePlan = async (plan, updates) => {
+    setPlansBusy(true);
+    try {
+      await request("/api/admin/plans", { method: "PATCH", body: JSON.stringify({ id: plan.id, ...updates }) });
+      setNotice(updates.active !== undefined ? (updates.active ? "Plan enabled." : "Plan hidden.") : "Plan order updated.");
+      await loadPlans();
+    } catch (error) { setNotice(error.message); }
+    finally { setPlansBusy(false); }
   };
 
   const setCatalogItemActive = async (kind, value, active) => {
@@ -331,12 +372,12 @@ export default function AdminPage() {
       if (!data.session) {
         setStatus("blocked");
         setAuthError("Sign in with an authorized admin account to manage questions.");
-      } else { loadQuestions(0, true); loadCatalog(); loadHomeNote(); loadReports(); }
+      } else { loadQuestions(0, true); loadCatalog(); loadPlans(); loadHomeNote(); loadReports(); }
     }).catch(() => {
       if (active) { setStatus("blocked"); setAuthError("Could not verify the current session. Please sign in again."); }
     });
     return () => { active = false; };
-  }, [loadQuestions, loadCatalog, loadHomeNote, loadReports, supabase, usesFirebaseAuth]);
+  }, [loadQuestions, loadCatalog, loadPlans, loadHomeNote, loadReports, supabase, usesFirebaseAuth]);
 
   useEffect(() => { fetch("/api/settings/music", { cache: "no-store" }).then((response) => response.ok ? response.json() : null).then((settings) => { if (settings) setMusicSettings(settings); }).catch(() => {}); }, []);
 
@@ -439,7 +480,7 @@ export default function AdminPage() {
   return <main className="admin-screen">
     <header className="admin-topbar"><a href="/" className="admin-brand">PYQ <span>CLOUD</span></a><div className="admin-topbar-actions"><span>{session?.user?.email || session?.user?.phone}</span><button className="admin-button secondary" onClick={() => window.location.assign("/")}>Back to app</button></div></header>
     <div className="admin-layout">
-      <aside className="admin-sidebar" aria-label="Admin sections"><small>WORKSPACE</small>{[["questions", "Question bank"], ["reports", "Question reports"], ["catalog", "Subjects & years"], ["users", "User accounts"], ["notifications", "Push notifications"], ["home-note", "Home note"]].map(([sectionId, label]) => <button type="button" className={activeAdminSection === sectionId ? "active" : ""} key={sectionId} onClick={() => navigateAdminSection(sectionId)}>{label}{sectionId === "reports" && reports.filter((report) => report.status === "open").length > 0 && <span className="admin-nav-count">{reports.filter((report) => report.status === "open").length}</span>}</button>)}<span>Signed in as admin</span></aside>
+      <aside className="admin-sidebar" aria-label="Admin sections"><small>WORKSPACE</small>{[["questions", "Question bank"], ["reports", "Question reports"], ["plans", "Membership plans"], ["catalog", "Subjects & years"], ["users", "User accounts"], ["notifications", "Push notifications"], ["home-note", "Home note"]].map(([sectionId, label]) => <button type="button" className={activeAdminSection === sectionId ? "active" : ""} key={sectionId} onClick={() => navigateAdminSection(sectionId)}>{label}{sectionId === "reports" && reports.filter((report) => report.status === "open").length > 0 && <span className="admin-nav-count">{reports.filter((report) => report.status === "open").length}</span>}</button>)}<span>Signed in as admin</span></aside>
       <section className="admin-content">
         <div className="admin-heading"><div><span className="admin-eyebrow">PYQ CLOUD · CONTROL CENTER</span><h1>Admin workspace</h1><p>Manage the question bank, moderation queue, practice catalogue and user access.</p></div><div className="admin-heading-actions"><span className="admin-live-indicator"><i /> Connected to Supabase</span><div className="admin-count"><strong>{questionCount.toLocaleString()}</strong><span>questions in bank</span></div></div></div>
         {notice && <div className="admin-notice" role="status">{notice}<button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
@@ -484,6 +525,28 @@ export default function AdminPage() {
           {reportsError && <p className="admin-field-error" role="alert">{reportsError}</p>}
           <div className="admin-report-toolbar"><div className="admin-report-filters" role="tablist" aria-label="Filter question reports">{[["open", `Open · ${openReportCount}`], ["resolved", `Resolved · ${reports.filter((report) => report.status === "resolved").length}`], ["dismissed", `Dismissed · ${reports.filter((report) => report.status === "dismissed").length}`], ["all", `All · ${reports.length}`]].map(([value, label]) => <button type="button" role="tab" aria-selected={reportFilter === value} className={reportFilter === value ? "active" : ""} key={value} onClick={() => setReportFilter(value)}>{label}</button>)}</div><span>{reports.length} total reports</span></div>
           {visibleReports.length ? <div className="admin-report-list">{visibleReports.map((report) => <article className={`admin-report-row ${report.status}`} key={report.id}><div className="admin-report-status"><span className={`admin-report-pill ${report.status}`}>{report.status}</span><time dateTime={report.created_at}>{new Date(report.created_at).toLocaleString()}</time></div><div className="admin-report-question"><b>{report.question?.prompt || "Question was deleted"}</b><small>{report.question ? `${report.question.subject} · ${report.question.year} · ${report.question.topic}` : `Question ID ${report.question_id}`}</small></div><div className="admin-report-meta"><span>Reported by <b>{report.reporter?.full_name || report.reporter?.email || report.reporter?.phone || "User account"}</b></span><span>{report.reporter?.email || report.reporter?.phone || "Contact unavailable"}</span></div><div className="admin-report-actions">{report.question && <button className="admin-remove-button" disabled={busy || reportsBusy} onClick={() => deleteReportedQuestion(report)}>Delete question</button>}{report.status === "open" ? <><button className="admin-edit-button" disabled={reportsBusy} onClick={() => updateReportStatus(report, "dismissed")}>Dismiss</button><button className="admin-button primary" disabled={reportsBusy} onClick={() => updateReportStatus(report, "resolved")}>Resolve</button></> : <button className="admin-edit-button" disabled={reportsBusy} onClick={() => updateReportStatus(report, "open")}>Reopen</button>}</div></article>)}</div> : <div className="admin-empty">{reportsBusy ? "Loading reports…" : reports.length ? `No ${reportFilter === "all" ? "" : `${reportFilter} `}reports in this view.` : "No question reports yet. Reports will appear here as users submit them."}</div>}
+        </section>
+
+        <section className="admin-card" id="plans">
+          <div className="admin-list-heading">
+            <div><h2>Razorpay membership plans</h2><p>Create a plan here and it will be sent to Razorpay, then shown in the app subscription page.</p></div>
+            <button className="admin-button secondary" onClick={loadPlans} disabled={plansBusy}>{plansBusy ? "Refreshing…" : "Refresh"}</button>
+          </div>
+          <form className="admin-catalog-forms" onSubmit={savePlan}>
+            <label>Plan name<input value={planDraft.name} onChange={(event) => setPlanDraft({ ...planDraft, name: event.target.value })} maxLength={80} required placeholder="e.g. Monthly Premium" /></label>
+            <label>Billing period<select value={planDraft.period} onChange={(event) => setPlanDraft({ ...planDraft, period: event.target.value })}><option value="monthly">Monthly</option><option value="quarterly">Quarterly</option><option value="yearly">Yearly</option></select></label>
+            <label>Amount in INR<input type="number" min="1" max="100000" value={planDraft.amount} onChange={(event) => setPlanDraft({ ...planDraft, amount: event.target.value })} required placeholder="79" /></label>
+            <label>Description<input value={planDraft.description} onChange={(event) => setPlanDraft({ ...planDraft, description: event.target.value })} maxLength={200} placeholder="Full app access" /></label>
+            <button className="admin-button primary" type="submit" disabled={plansBusy}>{plansBusy ? "Syncing…" : "Create & sync plan"}</button>
+          </form>
+          {plans.length ? <div className="admin-catalog-grid">
+            {plans.map((plan) => <section className="admin-catalog-list" key={plan.id}>
+              <div className={`admin-catalog-row ${plan.active ? "" : "inactive"}`}>
+                <span><b>{plan.name}</b><small>₹{(plan.amount_paise / 100).toFixed(2)} · {plan.period}{plan.razorpay_plan_id ? ` · ${plan.razorpay_plan_id}` : ""}</small></span>
+                <button className={plan.active ? "admin-remove-button" : "admin-edit-button"} disabled={plansBusy} onClick={() => updatePlan(plan, { active: !plan.active, sort_order: plan.sort_order })}>{plan.active ? "Hide" : "Enable"}</button>
+              </div>
+            </section>)}
+          </div> : <div className="admin-empty">{plansBusy ? "Loading plans…" : "No membership plans created yet."}</div>}
         </section>
 
         <section className="admin-card" id="catalog"><div className="admin-list-heading"><div><h2>Practice subjects &amp; years</h2><p>Add or hide filters shown in Practice by Subject and Practice by Year. Removing an item preserves its questions.</p></div><button className="admin-button secondary" onClick={loadCatalog} disabled={catalogBusy}>{catalogBusy ? "Refreshing…" : "Refresh"}</button></div>
