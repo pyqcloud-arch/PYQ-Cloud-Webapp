@@ -407,13 +407,9 @@ export default function Page() {
   const [accountEmail, setAccountEmail] = useState("");
   const [accountPhone, setAccountPhone] = useState("");
   const [accountEditing, setAccountEditing] = useState(false);
-  const [membershipChoice, setMembershipChoice] = useState("");
+  const [membershipChoice, setMembershipChoice] = useState("Monthly");
   const [membershipPlans, setMembershipPlans] = useState([]);
   const [membershipBusy, setMembershipBusy] = useState(false);
-  const [membershipStatus, setMembershipStatus] = useState(null);
-  const [paymentHistory, setPaymentHistory] = useState([]);
-  const [membershipDetailsLoading, setMembershipDetailsLoading] = useState(false);
-  const [membershipDetailsError, setMembershipDetailsError] = useState("");
   const [profileName, setProfileName] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -444,27 +440,6 @@ export default function Page() {
     if (!response.ok) throw new Error(result.error || "Could not load notifications.");
     return result;
   }, []);
-  const loadMembershipDetails = useCallback(async () => {
-    if (!user?.id) { setMembershipStatus(null); setPaymentHistory([]); return; }
-    setMembershipDetailsLoading(true);
-    setMembershipDetailsError("");
-    try {
-      let accessToken;
-      if (usesFirebaseAuth()) accessToken = await getFirebaseAuth().currentUser?.getIdToken();
-      else accessToken = (await supabase.auth.getSession()).data.session?.access_token;
-      if (!accessToken) throw new Error("Sign in again to view membership details.");
-      const response = await fetch("/api/payments/history", {
-        headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store",
-      });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not load membership details.");
-      setMembershipStatus(result.membership || null);
-      setPaymentHistory(result.payments || []);
-    } catch (error) {
-      setMembershipDetailsError(error.message || "Could not load membership details.");
-    } finally { setMembershipDetailsLoading(false); }
-  }, [user?.id]);
-  useEffect(() => { loadMembershipDetails(); }, [loadMembershipDetails]);
   const refreshNotifications = useCallback(async () => {
     try {
       const result = await notificationApi();
@@ -518,8 +493,8 @@ export default function Page() {
       .then((result) => {
         const plans = result.plans || [];
         setMembershipPlans(plans);
-        if (plans.length && !plans.some((plan) => plan.id === membershipChoice)) {
-          setMembershipChoice(plans[0].id);
+        if (plans.length && !plans.some((plan) => plan.name.toLowerCase() === membershipChoice.toLowerCase())) {
+          setMembershipChoice(plans[0].name);
         }
       })
       .catch(() => setMembershipPlans([]));
@@ -531,7 +506,7 @@ export default function Page() {
       go("Welcome");
       return;
     }
-    const selectedPlan = membershipPlans.find((plan) => plan.id === membershipChoice);
+    const selectedPlan = membershipPlans.find((plan) => plan.name.toLowerCase() === membershipChoice.toLowerCase());
     if (!selectedPlan) {
       setToast("Choose an available membership plan.");
       return;
@@ -542,7 +517,7 @@ export default function Page() {
       if (user.authProvider === "firebase") accessToken = await getFirebaseAuth().currentUser?.getIdToken();
       else accessToken = (await supabase.auth.getSession()).data.session?.access_token;
       if (!accessToken) throw new Error("Sign in again to continue.");
-      const response = await fetch("/api/payments/create-subscription", {
+      const response = await fetch("/api/payments/create-order", {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
         body: JSON.stringify({ planId: selectedPlan.id }),
@@ -561,7 +536,7 @@ export default function Page() {
           const verifyResponse = await fetch("/api/payments/verify", {
             method: "POST",
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
-            body: JSON.stringify(payment),
+            body: JSON.stringify({ ...payment, razorpay_order_id: result.orderId }),
           });
           const verifyResult = await verifyResponse.json();
           if (!verifyResponse.ok) {
@@ -569,9 +544,7 @@ export default function Page() {
             return;
           }
           setToast("Payment successful. Your membership is active.");
-          setMembershipStatus({ plan: { name: verifyResult.planName || selectedPlan.name }, ends_at: verifyResult.endsAt });
-          await loadMembershipDetails();
-          try { await updateUserMetadata({ membership_plan: verifyResult.planName || selectedPlan.name, membership_ends_at: verifyResult.endsAt }); } catch {}
+          try { await updateUserMetadata({ membership_plan: selectedPlan.name, membership_ends_at: verifyResult.endsAt }); } catch {}
         },
       });
       checkout.open();
@@ -803,7 +776,7 @@ export default function Page() {
     setAboutExamCount(snapshot.aboutExamCount || "0");
     setAboutTargetYear(snapshot.aboutTargetYear || "");
     setAccountEditing(Boolean(snapshot.accountEditing));
-    setMembershipChoice(snapshot.membershipChoice || "");
+    setMembershipChoice(snapshot.membershipChoice || "Monthly");
     setAvatarUrl(snapshot.avatarUrl || "");
     setQuestions(Array.isArray(snapshot.questions) ? snapshot.questions : []);
     setPracticeCatalog(snapshot.practiceCatalog || null);
@@ -2226,7 +2199,7 @@ export default function Page() {
       {screen === "Reset Password" && <Content title="Reset your password" subtitle={user ? "Choose a new password for your account." : "Enter your account email and we’ll send a secure reset link."} back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">☁</div><h2>{user ? "Choose a new password." : "Get back into your account."}</h2>{authError && <p className="auth-feedback error" role="alert">{authError}</p>}{user ? <form className="auth-form" onSubmit={updatePassword}><label htmlFor="new-password">New password</label><input id="new-password" name="newPassword" type="password" autoComplete="new-password" minLength="8" placeholder="At least 8 characters" required /><label htmlFor="confirm-new-password">Confirm new password</label><input id="confirm-new-password" name="confirmPassword" type="password" autoComplete="new-password" minLength="8" placeholder="Enter it again" required /><button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Updating…" : "Update password"} <span>→</span></button></form> : <form className="auth-form" onSubmit={sendPasswordReset}><label htmlFor="reset-email">Email address</label><input id="reset-email" type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="you@example.com" required /><button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Sending…" : "Send reset link"} <span>→</span></button></form>}</div></Content>}
       {screen === "Reset Email Sent" && <Content title="Check your email" subtitle="Use the secure link to set a new password." back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">✉</div><h2>Reset link sent</h2><p className="auth-feedback" role="status">{authNotice}</p><button className="primary-button full-button" onClick={() => go("Auth")}>Back to sign in <span>→</span></button><button className="quiet-link" onClick={() => go("Reset Password")}>Try another email</button></div></Content>}
 
-      {screen === "Subscription" && <Content className="membership-page" title="Manage Membership" subtitle="" back={() => go("My Profile")}><div className="membership-active"><span aria-hidden="true">♛</span><div><small>You’re on</small><b>{membershipDetailsLoading ? "Loading membership…" : membershipStatus?.plan?.name ? `${membershipStatus.plan.name} Plan` : "Free Plan"}</b>{membershipStatus?.ends_at && <small>Your membership ends on {new Date(membershipStatus.ends_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}</small>}</div>{membershipStatus?.plan?.name && <i>Premium</i>}</div>{membershipDetailsError && <p className="auth-feedback error" role="alert">{membershipDetailsError}</p>}<h2 className="membership-section-label">Choose a Plan</h2><div className="membership-options">{membershipPlans.length ? membershipPlans.map((plan) => <button type="button" key={plan.id} className={`membership-option ${membershipChoice === plan.id ? "selected" : ""}`} aria-pressed={membershipChoice === plan.id} onClick={() => setMembershipChoice(plan.id)}><span className="membership-radio" /><span className="membership-plan-copy"><b>{plan.name}</b><small>{plan.description || "Full access to PYQs, notes, tests and explanations."}</small></span><strong>₹{(plan.amount_paise / 100).toLocaleString("en-IN")}<small>{plan.period === "monthly" ? "per month" : plan.period === "quarterly" ? "for 3 months" : "for 12 months"}</small></strong></button>) : <p className="subject-performance-empty">Membership plans will appear after the admin publishes them.</p>}</div><p className="membership-payment-note">One-time payment for the selected period. Renew by paying again when it ends.</p><button className="primary-button full-button" type="button" onClick={startMembershipCheckout} disabled={!membershipPlans.length || membershipBusy}>{membershipBusy ? "Starting checkout…" : "Subscribe with Razorpay"}</button><section className="payment-history"><div><h2>Payment History</h2><button onClick={loadMembershipDetails} disabled={membershipDetailsLoading}>Refresh</button></div>{membershipDetailsLoading && !paymentHistory.length ? <p>Loading payments…</p> : paymentHistory.length ? paymentHistory.map((payment) => <p className="payment-history-item" key={payment.id}><span><b>{payment.membership?.plan?.name || "Membership"}</b><small>{payment.paid_at ? new Date(payment.paid_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"}) : "Payment pending"} · {payment.status}</small></span><strong>{payment.currency === "INR" ? "₹" : `${payment.currency} `}{(payment.amount_paise / 100).toLocaleString("en-IN")}</strong></p>) : <p>{membershipDetailsError ? "Payment history could not be loaded." : "No payments yet"}</p>}</section><button className="membership-support" onClick={() => setToast("Subscription support contact will be available when the client provides the support number.")}><span aria-hidden="true">◉</span><span><b>Need help with your subscription?</b><small>Contact us on WhatsApp</small></span><i>›</i></button></Content>}
+      {screen === "Subscription" && <Content className="membership-page" title="Manage Membership" subtitle="" back={() => go("My Profile")}><div className="membership-active"><span aria-hidden="true">♛</span><div><small>You’re on</small><b>{user?.user_metadata?.membership_plan ? `${user.user_metadata.membership_plan} Plan` : "Free Plan"}</b>{user?.user_metadata?.membership_ends_at && <small>Your membership ends on {new Date(user.user_metadata.membership_ends_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}</small>}</div>{user?.user_metadata?.membership_plan && <i>Premium</i>}</div><h2 className="membership-section-label">Choose a Plan</h2><div className="membership-options">{membershipPlans.length ? membershipPlans.map((plan) => <button type="button" key={plan.id} className={`membership-option ${membershipChoice === plan.name ? "selected" : ""}`} aria-pressed={membershipChoice === plan.name} onClick={() => setMembershipChoice(plan.name)}><span className="membership-radio" /><span className="membership-plan-copy"><b>{plan.name}</b><small>{plan.description || "Full access to PYQs, notes, tests and explanations."}</small></span><strong>₹{(plan.amount_paise / 100).toLocaleString("en-IN")}<small>{plan.period === "monthly" ? "per month" : plan.period === "quarterly" ? "for 3 months" : "for 12 months"}</small></strong></button>) : <p className="subject-performance-empty">Membership plans will appear after the admin publishes them.</p>}</div><button className="primary-button full-button" type="button" onClick={startMembershipCheckout} disabled={!membershipPlans.length || membershipBusy}>{membershipBusy ? "Starting checkout…" : "Subscribe with Razorpay"}</button><section className="payment-history"><div><h2>Payment History</h2><button onClick={() => setToast("No payments have been recorded yet.")}>View All</button></div><p>No payments yet</p></section><button className="membership-support" onClick={() => setToast("Subscription support contact will be available when the client provides the support number.")}><span aria-hidden="true">◉</span><span><b>Need help with your subscription?</b><small>Contact us on WhatsApp</small></span><i>›</i></button></Content>}
 
       {screen === "Admin" && user?.role === "admin" && <Content title="Admin overview" subtitle="Manage the PYQ Cloud experience" back={() => go("Home")}><Empty icon="⚙" title="Open the admin workspace" text="Question management is available in the secure web admin panel." /><button className="primary-button full-button" onClick={() => window.location.assign("/admin")}>Open admin panel <span>→</span></button></Content>}
 
