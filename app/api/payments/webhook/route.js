@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
+import { getRazorpay } from "../../../../lib/razorpay/server";
 
 export const runtime = "nodejs";
 
@@ -33,11 +34,69 @@ export async function POST(request) {
 
   // One-time order checkout: reconcile the payment and membership from Razorpay's event.
   if (payment?.order_id) {
-    const { data: membership, error: lookupError } = await database.from("memberships")
-      .select("id,user_id,plan_id,plans:plan_id(period,amount_paise)")
+    let orderNotes = payment.notes || {};
+    if (!orderNotes.user_id || !orderNotes.plan_id) {
+      try {
+        const order = await getRazorpay().orders.fetch(payment.order_id);
+        orderNotes = order.notes || orderNotes;
+      } catch {
+        // Continue: a captured payment can still be stored for reconciliation.
+      }
+    }
+    let { data: membership, error: lookupError } = await database.from("memberships")
+      .select("id,user_id,plan_id,status,starts_at,ends_at,plans:plan_id(period,amount_paise)")
       .eq("razorpay_order_id", payment.order_id).maybeSingle();
     if (lookupError) return NextResponse.json({ error: "Could not load membership." }, { status: 500 });
-    if (!membership) return NextResponse.json({ received: true });
+
+    // Razorpay includes our order notes. Use them to recover if the browser
+    // returned from checkout but the pending membership row is missing.
+    if (!membership && orderNotes.user_id && orderNotes.plan_id) {
+      const [{ data: plan, error: planError }, { data: existingPayment, error: paymentLookupError }] = await Promise.all([
+        database.from("membership_plans").select("id,period,amount_paise")
+          .eq("id", orderNotes.plan_id).maybeSingle(),
+        database.from("payments").select("id").eq("razorpay_payment_id", payment.id).maybeSingle(),
+      ]);
+      if (planError || paymentLookupError) return NextResponse.json({ error: "Could not recover payment details." }, { status: 500 });
+      if (plan && plan.amount_paise === payment.amount && payment.currency === "INR") {
+        const { data: recovered, error: recoveryError } = await database.from("memberships").insert({
+          user_id: orderNotes.user_id,
+          plan_id: plan.id,
+          razorpay_order_id: payment.order_id,
+          status: "pending",
+        }).select("id,user_id,plan_id,status,starts_at,ends_at").single();
+        if (recoveryError) {
+          const { data: racedMembership, error: racedLookupError } = await database.from("memberships")
+            .select("id,user_id,plan_id,status,starts_at,ends_at")
+            .eq("razorpay_order_id", payment.order_id).maybeSingle();
+          if (racedLookupError || !racedMembership) return NextResponse.json({ error: "Could not create membership for captured payment." }, { status: 500 });
+          membership = { ...racedMembership, plans: plan };
+        } else {
+          membership = { ...recovered, plans: plan };
+        }
+      } else if (!existingPayment) {
+        return NextResponse.json({ error: "Could not match the captured payment to a plan." }, { status: 500 });
+      }
+    }
+
+    // Even if a matching membership cannot be recovered, preserve the captured
+    // payment using the signed Razorpay order notes for reconciliation.
+    if (!membership) {
+      if (payment.status === "captured" && orderNotes.user_id) {
+        const { error: orphanSaveError } = await database.from("payments").upsert({
+          user_id: orderNotes.user_id,
+          razorpay_payment_id: payment.id,
+          razorpay_order_id: payment.order_id,
+          amount_paise: payment.amount,
+          currency: payment.currency || "INR",
+          status: "captured",
+          method: payment.method || null,
+          payload: event,
+          paid_at: new Date((payment.created_at || Math.floor(Date.now() / 1000)) * 1000).toISOString(),
+        }, { onConflict: "razorpay_payment_id" });
+        if (orphanSaveError) return NextResponse.json({ error: "Could not save captured payment to Supabase." }, { status: 500 });
+      }
+      return NextResponse.json({ received: true });
+    }
 
     const captured = event.event === "payment.captured" || payment.status === "captured";
     const failed = event.event === "payment.failed";
