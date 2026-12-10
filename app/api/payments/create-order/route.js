@@ -1,0 +1,75 @@
+import { randomUUID } from "crypto";
+import { authorizeAppUser } from "../../../../lib/supabase/user-server";
+import { getRazorpay } from "../../../../lib/razorpay/server";
+import { adminResponse } from "../../../../lib/supabase/admin-server";
+
+export const runtime = "nodejs";
+
+export async function POST(request) {
+  const auth = await authorizeAppUser(request);
+  if (auth.error) return auth.error;
+
+  let body;
+  try { body = await request.json(); } catch { return adminResponse({ error: "Choose a membership plan." }, 400); }
+  if (!body?.planId) return adminResponse({ error: "Choose a membership plan." }, 400);
+
+  const { data: plan, error: planError } = await auth.database
+    .from("membership_plans")
+    .select("id,name,period,interval,amount_paise,active")
+    .eq("id", body.planId)
+    .eq("active", true)
+    .maybeSingle();
+  if (planError) {
+    console.error("[payments/create-order] Could not load membership plan", { code: planError.code, message: planError.message });
+    return adminResponse({ error: "Could not load this membership plan." }, 500);
+  }
+  if (!plan) return adminResponse({ error: "This membership plan is unavailable." }, 404);
+  if (!Number.isSafeInteger(plan.amount_paise) || plan.amount_paise < 100) {
+    return adminResponse({ error: "This membership plan has an invalid amount." }, 400);
+  }
+
+  try {
+    const razorpay = getRazorpay();
+    const order = await razorpay.orders.create({
+      amount: plan.amount_paise,
+      currency: "INR",
+      receipt: `membership_${randomUUID().replace(/-/g, "").slice(0, 28)}`,
+      notes: {
+        user_id: auth.profileId,
+        plan_id: plan.id,
+        plan_key: plan.period,
+      },
+    });
+
+    const { error: paymentError } = await auth.database.from("membership_payments").upsert({
+      user_id: auth.profileId,
+      razorpay_order_id: order.id,
+      plan_key: plan.period,
+      amount_paise: plan.amount_paise,
+      currency: "INR",
+      status: "created",
+    }, { onConflict: "razorpay_order_id" });
+    if (paymentError) {
+      console.error("[payments/create-order] Could not save Razorpay order", { code: paymentError.code, message: paymentError.message });
+      return adminResponse({ error: "Could not save the payment order. Please try again." }, 500);
+    }
+
+    return adminResponse({
+      orderId: order.id,
+      keyId: process.env.RAZORPAY_KEY_ID || process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID,
+      planName: plan.name,
+      amountPaise: plan.amount_paise,
+      user: {
+        name: auth.profile.full_name || auth.user.name || "",
+        email: auth.user.email || "",
+        contact: auth.user.phone || "",
+      },
+    });
+  } catch (error) {
+    console.error("[payments/create-order] Razorpay order creation failed", {
+      code: error.code,
+      message: error.error?.description || error.message,
+    });
+    return adminResponse({ error: error.error?.description || "Could not create the Razorpay order." }, 500);
+  }
+}
