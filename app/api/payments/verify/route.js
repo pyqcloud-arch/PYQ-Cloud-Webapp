@@ -23,7 +23,7 @@ export async function POST(request) {
   }
 
   let { data: membership, error } = await auth.database.from("memberships")
-    .select("id,plan_id,status,starts_at,ends_at,plans:plan_id(period,amount_paise)")
+    .select("id,plan_id,status,starts_at,ends_at,plans:membership_plans!memberships_plan_id_fkey(period,amount_paise)")
     .eq("razorpay_order_id", orderId).eq("user_id", auth.profileId).maybeSingle();
   if (error) return adminResponse({ error: "Could not find the membership for this payment.", detail: error.message, code: error.code }, 500);
 
