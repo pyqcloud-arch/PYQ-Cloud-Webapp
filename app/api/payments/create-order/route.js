@@ -37,7 +37,7 @@ export async function POST(request) {
       notes: {
         user_id: auth.profileId,
         plan_id: plan.id,
-        plan_key: plan.period,
+        plan_key: plan.period === "monthly" ? "Monthly" : plan.period === "quarterly" ? "Quarterly" : "Yearly",
       },
     });
 
@@ -45,7 +45,7 @@ export async function POST(request) {
       user_id: auth.profileId,
       plan_id: plan.id,
       razorpay_order_id: order.id,
-      plan_key: plan.period,
+      plan_key: plan.period === "monthly" ? "Monthly" : plan.period === "quarterly" ? "Quarterly" : "Yearly",
       amount_paise: plan.amount_paise,
       currency: "INR",
       status: "pending",
