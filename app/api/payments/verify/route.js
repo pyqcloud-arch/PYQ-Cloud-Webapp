@@ -22,8 +22,30 @@ export async function POST(request) {
     return adminResponse({ error: "Razorpay payment signature verification failed." }, 400);
   }
 
-  const { data: membership, error } = await auth.database.from("memberships").select("id,plan_id,plans:plan_id(period,amount_paise)").eq("razorpay_order_id", orderId).eq("user_id", auth.profileId).maybeSingle();
-  if (error || !membership) return adminResponse({ error: "Could not find the membership for this payment." }, 404);
+  let { data: membership, error } = await auth.database.from("memberships")
+    .select("id,plan_id,status,starts_at,ends_at,plans:plan_id(period,amount_paise)")
+    .eq("razorpay_order_id", orderId).eq("user_id", auth.profileId).maybeSingle();
+  if (error) return adminResponse({ error: "Could not find the membership for this payment.", detail: error.message, code: error.code }, 500);
+
+  if (!membership) {
+    try {
+      const order = await getRazorpay().orders.fetch(orderId);
+      const notes = order.notes || {};
+      if (notes.user_id !== auth.profileId || !notes.plan_id) {
+        return adminResponse({ error: "This Razorpay order is not linked to your account." }, 404);
+      }
+      const { data: plan, error: planError } = await auth.database.from("membership_plans")
+        .select("id,period,amount_paise").eq("id", notes.plan_id).maybeSingle();
+      if (planError || !plan) return adminResponse({ error: "Could not find the selected plan in Supabase.", detail: planError?.message }, 500);
+      const { data: recoveredMembership, error: recoverError } = await auth.database.from("memberships").insert({
+        user_id: auth.profileId, plan_id: plan.id, razorpay_order_id: orderId, status: "pending",
+      }).select("id,plan_id,status,starts_at,ends_at").single();
+      if (recoverError) return adminResponse({ error: "Could not create the membership record in Supabase.", detail: recoverError.message, code: recoverError.code }, 500);
+      membership = { ...recoveredMembership, plans: plan };
+    } catch (recoveryError) {
+      return adminResponse({ error: "Could not recover the Supabase membership for this Razorpay order.", detail: recoveryError?.error?.description || recoveryError?.message }, 500);
+    }
+  }
 
   let payment;
   try {
@@ -73,7 +95,7 @@ export async function POST(request) {
     payload: body,
     paid_at: now.toISOString(),
   }, { onConflict: "razorpay_payment_id" });
-  if (paymentSaveError) return adminResponse({ error: "Payment verified, but payment history could not be saved." }, 500);
+  if (paymentSaveError) return adminResponse({ error: "Payment was captured, but could not be saved in Supabase.", detail: paymentSaveError.message, code: paymentSaveError.code }, 500);
 
   const { error: membershipUpdateError } = await auth.database.from("memberships").update({
     status: "active",
