@@ -46,18 +46,22 @@ alter table public.payments enable row level security;
 
 grant select on public.membership_plans to anon, authenticated;
 grant select on public.memberships, public.payments to authenticated;
+grant select, insert, update on public.membership_plans, public.memberships, public.payments to service_role;
 
 drop policy if exists "Active membership plans are public" on public.membership_plans;
 create policy "Active membership plans are public"
+  on public.membership_plans
   for select to anon, authenticated
   using (active = true);
 
 drop policy if exists "Users view their own memberships" on public.memberships;
 create policy "Users view their own memberships"
+  on public.memberships
   for select to authenticated
   using ((select auth.uid()) = user_id);
 
 drop policy if exists "Users view their own payments" on public.payments;
 create policy "Users view their own payments"
+  on public.payments
   for select to authenticated
   using ((select auth.uid()) = user_id);
