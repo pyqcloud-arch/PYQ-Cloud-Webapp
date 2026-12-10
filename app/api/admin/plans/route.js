@@ -1,5 +1,4 @@
 import { adminResponse, authorizeAdmin } from "../../../../lib/supabase/admin-server";
-import { getRazorpay } from "../../../../lib/razorpay/server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,54 +34,19 @@ export async function POST(request) {
     return adminResponse({ error: "Enter a plan name, period, and a valid amount." }, 400);
   }
 
-  let razorpayPlan;
-  try {
-    const razorpay = getRazorpay();
-    razorpayPlan = await razorpay.plans.create({
-      period: config.period,
-      interval: config.interval,
-      item: {
-        name,
-        amount: Math.round(amountRupees * 100),
-        currency: "INR",
-        description,
-      },
-      notes: { source: "PYQ Cloud admin", period },
-    });
-  } catch (error) {
-    console.error("[admin/plans] Razorpay plan creation failed", {
-      message: error instanceof Error ? error.message : String(error),
-      statusCode: error?.statusCode,
-      code: error?.error?.code || error?.code,
-      description: error?.error?.description || error?.description,
-    });
-    return adminResponse({
-      error: error?.error?.description || error?.message || "Could not create the Razorpay plan.",
-    }, 500);
-  }
-
   const plan = {
-    name,
-    period,
-    interval: config.interval,
-    amount_paise: Math.round(amountRupees * 100),
-    description,
-    razorpay_plan_id: razorpayPlan.id,
-    active,
-    sort_order: sortOrder,
-    updated_at: new Date().toISOString(),
+      name,
+      period,
+      interval: config.interval,
+      amount_paise: Math.round(amountRupees * 100),
+      description,
+      razorpay_plan_id: null,
+      active,
+      sort_order: sortOrder,
+      updated_at: new Date().toISOString(),
   };
-  const { data, error } = await auth.database.from("membership_plans").upsert(plan, { onConflict: "period" }).select().single();
-  if (error) {
-    console.error("[admin/plans] Supabase membership_plans upsert failed", {
-      code: error.code,
-      message: error.message,
-      details: error.details,
-      hint: error.hint,
-    });
-    return adminResponse({ error: "Razorpay plan was created, but it could not be saved in Supabase." }, 500);
-  }
-
+  const { data, error } = await auth.database.from("membership_plans").insert(plan).select().single();
+  if (error) return adminResponse({ error: "Could not save the membership plan in Supabase." }, 500);
   return adminResponse({ saved: true, plan: data });
 }
 
