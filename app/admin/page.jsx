@@ -252,7 +252,7 @@ export default function AdminPage() {
           active: true,
         }),
       });
-      setNotice(`Plan synced to Razorpay: ${result.plan.razorpay_plan_id}`);
+      setNotice(`Plan saved in Supabase: ${result.plan.name}`);
       setPlanDraft({ name: "", period: "monthly", amount: "", description: "" });
       await loadPlans();
     } catch (error) { setNotice(error.message); }
@@ -529,7 +529,7 @@ export default function AdminPage() {
 
         <section className="admin-card" id="plans">
           <div className="admin-list-heading">
-            <div><h2>Razorpay membership plans</h2><p>Create a plan here and it will be sent to Razorpay, then shown in the app subscription page.</p></div>
+            <div><h2>Membership plans</h2><p>Create plans in Supabase. Users choose a plan and pay its listed amount through Razorpay checkout.</p></div>
             <button className="admin-button secondary" onClick={loadPlans} disabled={plansBusy}>{plansBusy ? "Refreshing…" : "Refresh"}</button>
           </div>
           <form className="admin-catalog-forms" onSubmit={savePlan}>
