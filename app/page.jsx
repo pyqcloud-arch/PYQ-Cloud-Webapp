@@ -149,6 +149,26 @@ const icon = { Home: "⌂", Tests: "▤", Bookmarks: "♧", "Practice by Subject
 
 function notePlainText(value) { return String(value || "").trim(); }
 
+function authFailureMessage(error) {
+  const code = String(error?.code || "");
+  if (code === "auth/unauthorized-domain") {
+    const hostname = typeof window !== "undefined" ? window.location.hostname : "your production domain";
+    return `Firebase has not authorized ${hostname}. In Firebase Console, open Authentication → Settings → Authorized domains and add this hostname without https://.`;
+  }
+  if (code === "auth/email-already-in-use") return "An account already exists with this email. Sign in instead, or reset its password.";
+  if (code === "auth/weak-password") return "Choose a stronger password and try again.";
+  if (code === "auth/invalid-email") return "Enter a valid email address.";
+  if (code === "auth/operation-not-allowed") return "Email and password sign-in is disabled. Enable it in Firebase Authentication → Sign-in method.";
+  if (code === "auth/network-request-failed") return "Firebase could not connect. Check your internet connection and try again.";
+  if (code === "auth/invalid-credential" || code === "auth/user-not-found" || code === "auth/wrong-password") return "Email or password is incorrect. Check your details or reset your password.";
+  if (code === "auth/too-many-requests") return "Too many attempts. Wait a little, then try again.";
+  const detail = String(error?.message || "").trim();
+  if (code && detail) return `Authentication failed (${code}): ${detail}`;
+  if (detail) return detail;
+  if (code) return `Authentication failed (${code}). Check the browser console for details.`;
+  return "Authentication failed without an error code. Check the browser console and Firebase Authentication settings.";
+}
+
 function localDateKey(date = new Date()) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 }
@@ -1693,7 +1713,16 @@ export default function Page() {
         if (authMode === "signup") {
           const continueUrl = new URL("/", window.location.origin);
           continueUrl.searchParams.set("screen", "Auth Confirmation");
-          await sendEmailVerification(credential.user, { url: continueUrl.toString(), handleCodeInApp: false });
+          try {
+            await sendEmailVerification(credential.user, { url: continueUrl.toString(), handleCodeInApp: false });
+          } catch (verificationError) {
+            console.error("[auth] Account created, but verification email failed", { code: verificationError?.code, message: verificationError?.message });
+            setAuthBusy(false);
+            setAuthEmail(email);
+            setAuthNotice(`Your account was created, but Firebase could not send the verification email. ${authFailureMessage(verificationError)} You can try “Resend confirmation email” below.`);
+            go("Auth Confirmation");
+            return;
+          }
           setAuthNotice(`We sent a verification link to ${email}. Verify your address, then return here to continue.`);
           setAuthBusy(false);
           setAuthEmail(email);
@@ -1720,9 +1749,10 @@ export default function Page() {
       setToast(authMode === "signup" ? "Account created" : "You’re signed in");
       if (new URLSearchParams(window.location.search).get("next") === "/admin") { window.location.replace("/admin"); return; }
       go(authMode === "signup" ? "About You" : "Home");
-    } catch {
+    } catch (error) {
+      console.error("[auth] Authentication failed", { code: error?.code, message: error?.message });
       setAuthBusy(false);
-      return setAuthError("Could not complete sign-in. Check your details and try again.");
+      return setAuthError(authFailureMessage(error));
     }
   };
   const resendSignupConfirmation = async () => {
