@@ -314,6 +314,7 @@ async function syncFirebaseProfile(firebaseUser) {
 }
 
 const unauthenticatedScreens = new Set(["Welcome", "Auth", "Phone Auth", "Verify Phone", "Auth Confirmation", "Reset Password", "Reset Email Sent"]);
+const membershipProtectedScreens = new Set(["Tests", "Practice", "Test Results", "Test Review"]);
 function hasCompletedOnboarding(user) {
   if (!user?.id) return false;
   return Boolean(user.user_metadata?.onboarding_completed);
@@ -412,6 +413,7 @@ export default function Page() {
   const [membershipBusy, setMembershipBusy] = useState(false);
   const [membershipHistory, setMembershipHistory] = useState([]);
   const [activeMembership, setActiveMembership] = useState(null);
+  const [membershipStatus, setMembershipStatus] = useState({ state: "loading", active: false, error: null });
   const [profileName, setProfileName] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -548,6 +550,7 @@ export default function Page() {
           setToast("Payment successful. Your membership is active.");
           try { await updateUserMetadata({ membership_plan: selectedPlan.name, membership_ends_at: verifyResult.endsAt }); } catch {}
           await refreshMembershipHistory();
+          await refreshMembershipStatus();
         },
       });
       checkout.on("payment.failed", async (failure) => {
@@ -581,6 +584,53 @@ export default function Page() {
     } catch (error) { console.error("Could not refresh membership history", error); }
   }, [user]);
   useEffect(() => { refreshMembershipHistory(); }, [refreshMembershipHistory]);
+  const refreshMembershipStatus = useCallback(async ({ showLoading = false } = {}) => {
+    if (!user) {
+      setActiveMembership(null);
+      setMembershipStatus({ state: "inactive", active: false, error: null });
+      return { active: false, reason: "inactive" };
+    }
+    if (showLoading) setMembershipStatus((current) => ({ ...current, state: "loading", error: null }));
+    try {
+      let accessToken;
+      if (user.authProvider === "firebase") accessToken = await getFirebaseAuth().currentUser?.getIdToken();
+      else accessToken = (await supabase.auth.getSession()).data.session?.access_token;
+      if (!accessToken) throw new Error("Your sign-in session is unavailable.");
+      const response = await fetch("/api/membership/status", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Could not verify membership status.");
+      const active = Boolean(result.active && result.membership);
+      setActiveMembership(result.membership || null);
+      setMembershipStatus({ state: active ? "active" : "inactive", active, error: null });
+      return { active, reason: active ? null : "inactive" };
+    } catch (error) {
+      setActiveMembership(null);
+      setMembershipStatus({ state: "unavailable", active: false, error: error.message || "Membership status is unavailable." });
+      return { active: false, reason: "unavailable" };
+    }
+  }, [user]);
+  const refreshMembershipData = useCallback(async () => {
+    await Promise.all([refreshMembershipHistory(), refreshMembershipStatus()]);
+  }, [refreshMembershipHistory, refreshMembershipStatus]);
+  useEffect(() => {
+    if (!user) {
+      setActiveMembership(null);
+      setMembershipStatus({ state: "inactive", active: false, error: null });
+      return undefined;
+    }
+    setActiveMembership(null);
+    setMembershipStatus({ state: "loading", active: false, error: null });
+    void refreshMembershipStatus();
+    const refreshOnReturn = () => { if (document.visibilityState === "visible") void refreshMembershipStatus(); };
+    const interval = window.setInterval(() => { void refreshMembershipStatus(); }, 60000);
+    window.addEventListener("focus", refreshOnReturn);
+    document.addEventListener("visibilitychange", refreshOnReturn);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refreshOnReturn);
+      document.removeEventListener("visibilitychange", refreshOnReturn);
+    };
+  }, [user?.id, refreshMembershipStatus]);
   useEffect(() => {
     if (!user?.id) { setNotifications([]); setUnreadNotifications(0); setNotificationOpen(false); return undefined; }
     refreshNotifications();
@@ -1045,13 +1095,6 @@ export default function Page() {
       });
       authListener = data;
     }
-    fetchAllQuestions().then((questionRows) => {
-      if (!active) return;
-      setQuestions(questionRows);
-    }).catch((error) => {
-      if (!active) return;
-      console.error("Could not load questions from Supabase", error);
-    });
     const onInstall = (event) => { event.preventDefault(); setInstallPrompt(event); };
     const onInstalled = () => { setInstallPrompt(null); setIsInstalledApp(true); setToast("PYQ Cloud was added to your home screen."); };
     fetch("/api/settings/music", { cache: "no-store" }).then((result) => result.ok ? result.json() : null).then((settings) => { if (settings) setMusicSettings(settings); }).catch(() => {});
@@ -1070,6 +1113,18 @@ export default function Page() {
       displayMode.removeEventListener?.("change", onDisplayModeChange);
     };
   }, []);
+
+  useEffect(() => {
+    if (!authReady || !user) { setQuestions([]); return undefined; }
+    let active = true;
+    setQuestions([]);
+    fetchAllQuestions().then((rows) => {
+      if (active) setQuestions(rows);
+    }).catch((error) => {
+      if (active) console.error("Could not load questions for this account", error);
+    });
+    return () => { active = false; };
+  }, [authReady, user?.id]);
 
   useEffect(() => {
     if (!cacheWriteAllowedRef.current || !authReady || !user || unauthenticatedScreens.has(screen)) return;
@@ -1216,7 +1271,7 @@ export default function Page() {
   useEffect(() => {
     if (authReady && !user && !unauthenticatedScreens.has(screen)) resetNavigation("Welcome");
   }, [authReady, user, screen]);
-  const go = (next, { skipCurrentHistory = false } = {}) => {
+  const navigate = (next, { skipCurrentHistory = false } = {}) => {
     const current = screenRef.current;
     if (next !== current) {
       if (!skipCurrentHistory) screenHistoryRef.current.push(current);
@@ -1227,6 +1282,24 @@ export default function Page() {
     }
     setDrawer(false); setSelected(null); setAnswerChecked(false); setEliminated([]); if (next === "Practice") setPracticeFinished(false);
   };
+  const go = (next, options = {}) => {
+    if (!membershipProtectedScreens.has(next)) return navigate(next, options);
+    void refreshMembershipStatus({ showLoading: true }).then((result) => {
+      if (result.active) { navigate(next, options); return; }
+      setShowTestRules(false); setPendingTest(null); setTimerRunning(false); setTestInProgress(false);
+      setToast(result.reason === "unavailable"
+        ? "We couldn’t verify your membership. Please try again from Membership."
+        : "An active membership is required to use Tests and Practice.");
+      navigate("Subscription");
+    });
+  };
+  useEffect(() => {
+    if (!authReady || !user || !membershipProtectedScreens.has(screen) || membershipStatus.state === "loading" || membershipStatus.active) return;
+    setToast(membershipStatus.state === "unavailable"
+      ? "We couldn’t verify your membership. Please try again from Membership."
+      : "An active membership is required to use Tests and Practice.");
+    go("Subscription");
+  }, [authReady, user?.id, screen, membershipStatus.state, membershipStatus.active]);
   const confirmEndPractice = () => {
     setShowEndPracticeDialog(false);
     practiceBackApprovedRef.current = true;
@@ -1247,6 +1320,26 @@ export default function Page() {
       practiceBackApprovedRef.current = false;
       const previousScreen = screenHistoryRef.current.pop();
       if (previousScreen) {
+        if (membershipProtectedScreens.has(previousScreen)) {
+          const endingPractice = screenRef.current === "Practice";
+          void refreshMembershipStatus({ showLoading: true }).then((result) => {
+            if (!result.active) {
+              setToast(result.reason === "unavailable"
+                ? "We couldn’t verify your membership. Please try again from Membership."
+                : "An active membership is required to use Tests and Practice.");
+              navigate("Subscription");
+              return;
+            }
+            screenRef.current = previousScreen;
+            setScreen(previousScreen);
+            setSelected(null); setAnswerChecked(false); setEliminated([]);
+            if (endingPractice) {
+              setQuestionIndex(0); setPracticeElapsedSeconds(0); setPracticeFinished(false); setReviewQuestionPrompt("");
+              setTimerRunning(false); setTestInProgress(false); setTestQuestions([]); setTestAnswers({}); setTestReviewFlags([]);
+            }
+          });
+          return;
+        }
         const endingPractice = screenRef.current === "Practice";
         screenRef.current = previousScreen;
         setScreen(previousScreen);
@@ -2012,6 +2105,7 @@ export default function Page() {
   const referralCode = user?.user_metadata?.referral_code || (user?.id ? `PYQ${user.id.replace(/-/g, "").slice(0, 6).toUpperCase()}` : "PYQCLOUD");
 
   if (!authReady || (!user && !unauthenticatedScreens.has(screen))) return <main className="app-shell"><div className="phone-screen auth-pending" aria-hidden="true" />{/** Keep session recovery quiet; don't replace app transitions with a visible loader. */}</main>;
+  if (membershipProtectedScreens.has(screen) && membershipStatus.state !== "active") return <main className="app-shell"><div className="phone-screen auth-pending" role="status" aria-live="polite">Checking membership access…</div></main>;
 
   return <main className="app-shell">
     <audio id="pyq-background-music" src={musicSettings.trackUrl || "/audio/pyq-focus.wav"} loop preload="none" onEnded={() => setMusicPlaying(false)} />
@@ -2027,7 +2121,7 @@ export default function Page() {
           ].map(([group, items]) => <div className="desktop-nav-group" key={group}><small>{group}</small>{items.map(([item, asset]) => <button key={item} className={`desktop-nav-item ${screen === item || (screen === "Practice" && item === "Home") || (screen === "Mistake List" && item === "Mistake Book") ? "active" : ""}`} onClick={() => go(item)}><img src={asset} alt="" /><span>{item}</span></button>)}</div>)}
           {user?.role === "admin" && <button className="desktop-nav-item desktop-admin-link" onClick={() => window.location.assign("/admin")}><span className="desktop-admin-icon" aria-hidden="true">⚙</span><span>Admin panel</span></button>}
         </nav>
-        <div className="desktop-sidebar-bottom"><span className="desktop-plan-icon">✦</span><span><b>Free plan</b><small>Start with your next question</small></span><i>›</i></div>
+        <button type="button" className="desktop-sidebar-bottom" onClick={() => go("Subscription")}><span className="desktop-plan-icon">✦</span><span><b>{membershipStatus.state === "loading" ? "Checking membership…" : membershipStatus.state === "unavailable" ? "Membership unavailable" : activeMembership ? `${activeMembership.plan?.name || "Active membership"} plan` : "Free plan"}</b><small>{activeMembership?.ends_at ? `Active until ${new Date(activeMembership.ends_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}` : membershipStatus.state === "unavailable" ? "Status unavailable" : "View membership plans"}</small></span><i>›</i></button>
       </aside>}
       {user && <header className="desktop-header">
         <div className="desktop-breadcrumb"><span>PYQ CLOUD</span><b>{screen === "Home" ? "Overview" : screen}</b></div>
@@ -2222,14 +2316,14 @@ export default function Page() {
       {screen === "About You" && <Content className="about-you-page" title="A little about you" subtitle="We’ll tailor your UPSC preparation to your goals." back={() => go("Welcome")} character><form className="about-you-form" onSubmit={saveAboutYou}><label className="about-name-field" htmlFor="about-name">Your name<span className="about-input-wrap"><img src={figmaAsset.profile} alt="" /><input id="about-name" value={profileName} onChange={(event) => setProfileName(event.target.value)} placeholder="Enter your name" maxLength={80} required /></span></label><fieldset><legend>How many attempts have you taken?</legend><div className="about-choice-row">{["0", "1", "2", "3+"].map((value) => <button type="button" key={value} className={aboutExamCount === value ? "selected" : ""} onClick={() => setAboutExamCount(value)}>{value}</button>)}</div></fieldset><label className="about-year-field">Target exam year<span className="about-input-wrap"><span aria-hidden="true">▣</span><select value={aboutTargetYear} onChange={(event) => setAboutTargetYear(event.target.value)}><option value="">Select your target year</option>{targetExamYearOptions.map((year) => <option key={year}>{year}</option>)}</select></span></label><div className="about-tip"><span>✦</span><p><b>Made for your preparation</b><small>Your selections help personalize your study recommendations and progress.</small></p></div><button className="primary-button full-button" type="submit">Start My Preparation</button></form></Content>}
       {screen === "Refer & Earn" && <Content className="referral-page" title="Refer & Earn" subtitle="Share the benefits. Earn more study time." back={() => go("My Profile")}><div className="referral-hero"><span className="referral-gift" aria-hidden="true">🎁</span><div className="referral-offers"><article><small>GIVE 20% OFF</small><b>Your friend<br /><em>20% off</em><br />their yearly plan</b></article><article><small>GET REWARDED</small><b>You receive<br /><em>1 month</em><br />per successful referral</b></article></div><p>Your reward applies after your friend subscribes.</p></div><div className="referral-code-card"><div><small>Your referral code</small><b>{referralCode}</b></div><button onClick={copyReferralCode}><span aria-hidden="true">▢</span> Copy</button></div><button className="primary-button full-button referral-share" onClick={shareReferral}><span aria-hidden="true">↗</span> Invite Friends Now</button><section className="referral-steps"><h2>How it works</h2>{[["↗", "Invite your friends", "Share your unique code via WhatsApp or any other platform."], ["♙", "Your friend subscribes", "They get 20% off on a yearly plan if eligible."], ["✦", "You get rewarded", "You receive 1 extra month for every successful referral."]].map(([symbol, title, body]) => <div key={title}><span>{symbol}</span><p><b>{title}</b><br />{body}</p></div>)}</section><div className="referral-results"><div><span>✧</span><small>Successful Referrals</small><b>0</b></div><i /><div><span>♛</span><small>Months Earned</small><b>0</b></div></div></Content>}
       {screen === "Account Settings" && <Content className="account-settings-page" title="Account Settings" subtitle="Your information and security" back={() => go("My Profile")} character><form onSubmit={saveAccountSettings}><h2 className="account-section-label">PERSONAL INFORMATION</h2><div className="account-info-card"><label><span>♙</span><small>Name<input disabled={!accountEditing} value={profileName} onChange={(event) => setProfileName(event.target.value)} /></small><button type="button" aria-label="Edit name" onClick={() => setAccountEditing(true)}>✎</button></label><label><span>✉</span><small>Email<input disabled={!accountEditing} type="email" value={accountEmail} onChange={(event) => setAccountEmail(event.target.value)} placeholder={user?.phone && !user?.email ? "Add an email address" : ""} /></small><button type="button" aria-label="Edit email" onClick={() => setAccountEditing(true)}>✎</button></label><label><span>♧</span><small>Phone<input disabled={!accountEditing} type="tel" value={accountPhone} onChange={(event) => setAccountPhone(event.target.value)} placeholder="Add a phone number" /></small><button type="button" aria-label="Edit phone number" onClick={() => setAccountEditing(true)}>✎</button></label><label><span>▣</span><small>Target exam year<select disabled={!accountEditing} value={targetExamYearOptions.includes(aboutTargetYear || user?.user_metadata?.target_year) ? (aboutTargetYear || user?.user_metadata?.target_year) : ""} onChange={(event) => setAboutTargetYear(event.target.value)}><option value="">Select target year</option>{targetExamYearOptions.map((year) => <option key={year}>{year}</option>)}</select></small><button type="button" aria-label="Edit target year" onClick={() => setAccountEditing(true)}>✎</button></label></div>{accountEditing && <button className="primary-button full-button" type="submit">Save changes</button>}</form><h2 className="account-section-label">ACCOUNT ACTIONS</h2><div className="account-action-card"><button onClick={signOutApp}><span>⇥</span><b>Sign out</b><i>›</i></button><button onClick={() => setToast("Privacy and security settings will be available here.")}><span>♢</span><b>Privacy and security</b><i>›</i></button></div><h2 className="account-section-label danger-label">DANGER ZONE</h2><button className="delete-account-card" onClick={() => setToast("Contact support to request account deletion.")}><span>♜</span><span><b>Delete account</b><small>Permanently remove your account and data</small></span><i>›</i></button></Content>}
-      {screen === "My Profile" && <Content className="profile-page" title="My Profile" subtitle="Manage Profile" back={() => go("Home")}><div className="profile-card">{avatarUrl ? <img className="profile-photo" src={avatarUrl} alt={`${displayName || "Your"} profile photo`} /> : <span className="profile-photo profile-photo-placeholder" aria-hidden="true"><img src={figmaAsset.profile} alt="" /></span>}<h2>{displayName || "Enter your name"}</h2><p>{user?.email || user?.phone || "Email not added"}</p>{user?.phone && !user?.email && <button type="button" className="profile-email-action" onClick={() => { setAccountEmail(""); setAccountPhone(user.phone); setAccountEditing(true); go("Account Settings"); }}>Add email address</button>}<small className="member-since">{user?.created_at ? `Member since ${new Date(user.created_at).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}` : ""}</small>{user ? <><button type="button" className="outline-button avatar-upload-button" onClick={() => avatarInputRef.current?.click()} disabled={avatarBusy}>{avatarBusy ? "Uploading photo…" : "Change profile photo"}</button><input ref={avatarInputRef} className="avatar-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={uploadAvatar} disabled={avatarBusy} aria-label="Choose a profile photo" /><button className="outline-button" onClick={() => setEditingProfile((value) => !value)}>{editingProfile ? "Cancel" : "Edit profile"}</button></> : <button className="outline-button" onClick={() => go("Welcome")}>Sign in to change photo</button>}{editingProfile && <form className="auth-form" onSubmit={saveProfile}><label htmlFor="profile-name">Full name</label><input id="profile-name" value={profileName} onChange={(event) => setProfileName(event.target.value)} maxLength={80} required /><button className="primary-button full-button" type="submit">Save profile <span>→</span></button></form>}</div><div className="profile-row"><span>✉</span><div><small>{user?.email ? "EMAIL" : user?.phone ? "PHONE" : "CONTACT"}</small><b>{user?.email || user?.phone || (user ? "Email not added" : "Not signed in")}</b></div>{user && <span>✓</span>}</div><div className="profile-row"><span>◷</span><div><small>MEMBERSHIP</small><b>Free account</b></div><button className="text-action" onClick={() => go("Subscription")}>View plans</button></div><div className="section-heading"><h3>Account Settings</h3></div>{[["♙", "Account Settings", "Manage your personal information"], ["♧", "Refer & Earn", "Invite your friends and earn rewards"], ["▣", "Terms & Policy", "Read our terms and privacy policy"], ["?", "Help & Support", "Get help and contact support"]].map(([glyph, item, subtitle]) => <button className="choice-row" key={item} onClick={() => item === "Account Settings" || item === "Refer & Earn" ? go(item) : setToast(`${item} will be available here.`)}><span className="profile-setting-icon">{glyph}</span><span><b>{item}</b><small>{subtitle}</small></span><span className="chevron">›</span></button>)}{user ? <button className="quiet-link" onClick={signOutApp}>Sign out</button> : <button className="quiet-link" onClick={() => go("Welcome")}>Sign in or create account</button>}</Content>}
+      {screen === "My Profile" && <Content className="profile-page" title="My Profile" subtitle="Manage Profile" back={() => go("Home")}><div className="profile-card">{avatarUrl ? <img className="profile-photo" src={avatarUrl} alt={`${displayName || "Your"} profile photo`} /> : <span className="profile-photo profile-photo-placeholder" aria-hidden="true"><img src={figmaAsset.profile} alt="" /></span>}<h2>{displayName || "Enter your name"}</h2><p>{user?.email || user?.phone || "Email not added"}</p>{user?.phone && !user?.email && <button type="button" className="profile-email-action" onClick={() => { setAccountEmail(""); setAccountPhone(user.phone); setAccountEditing(true); go("Account Settings"); }}>Add email address</button>}<small className="member-since">{user?.created_at ? `Member since ${new Date(user.created_at).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}` : ""}</small>{user ? <><button type="button" className="outline-button avatar-upload-button" onClick={() => avatarInputRef.current?.click()} disabled={avatarBusy}>{avatarBusy ? "Uploading photo…" : "Change profile photo"}</button><input ref={avatarInputRef} className="avatar-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={uploadAvatar} disabled={avatarBusy} aria-label="Choose a profile photo" /><button className="outline-button" onClick={() => setEditingProfile((value) => !value)}>{editingProfile ? "Cancel" : "Edit profile"}</button></> : <button className="outline-button" onClick={() => go("Welcome")}>Sign in to change photo</button>}{editingProfile && <form className="auth-form" onSubmit={saveProfile}><label htmlFor="profile-name">Full name</label><input id="profile-name" value={profileName} onChange={(event) => setProfileName(event.target.value)} maxLength={80} required /><button className="primary-button full-button" type="submit">Save profile <span>→</span></button></form>}</div><div className="profile-row"><span>✉</span><div><small>{user?.email ? "EMAIL" : user?.phone ? "PHONE" : "CONTACT"}</small><b>{user?.email || user?.phone || (user ? "Email not added" : "Not signed in")}</b></div>{user && <span>✓</span>}</div><div className="profile-row"><span>◷</span><div><small>MEMBERSHIP</small><b>{membershipStatus.state === "loading" ? "Checking membership…" : activeMembership ? `${activeMembership.plan?.name || "Membership"} · Active` : membershipStatus.state === "unavailable" ? "Status unavailable" : "Free account"}</b>{activeMembership?.ends_at && <small>Ends {new Date(activeMembership.ends_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</small>}</div><button className="text-action" onClick={() => go("Subscription")}>View plans</button></div><div className="section-heading"><h3>Account Settings</h3></div>{[["♙", "Account Settings", "Manage your personal information"], ["♧", "Refer & Earn", "Invite your friends and earn rewards"], ["▣", "Terms & Policy", "Read our terms and privacy policy"], ["?", "Help & Support", "Get help and contact support"]].map(([glyph, item, subtitle]) => <button className="choice-row" key={item} onClick={() => item === "Account Settings" || item === "Refer & Earn" ? go(item) : setToast(`${item} will be available here.`)}><span className="profile-setting-icon">{glyph}</span><span><b>{item}</b><small>{subtitle}</small></span><span className="chevron">›</span></button>)}{user ? <button className="quiet-link" onClick={signOutApp}>Sign out</button> : <button className="quiet-link" onClick={() => go("Welcome")}>Sign in or create account</button>}</Content>}
 
       {screen === "Auth" && <Content title={authMode === "signup" ? "Create your account" : "Welcome to PYQ Cloud"} subtitle={authMode === "signup" ? "Sign up to save your progress and study data." : "Sign in to keep your learning in sync."} back={() => go("Welcome")}><div className="auth-card"><div className="auth-symbol">☁</div><h2>{authMode === "signup" ? "Start your preparation." : "Make every session count."}</h2><p>{authMode === "signup" ? "Create an account to keep your learning in sync." : "Save your progress and pick up wherever you left off."}</p>{authError && <p className="auth-feedback error" role="alert">{authError}</p>}{authNotice && <p className="auth-feedback" role="status">{authNotice}</p>}<form className="auth-form" onSubmit={submitAuth}><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="you@example.com" required /><label htmlFor="password">Password</label><input id="password" name="password" type="password" autoComplete={authMode === "signup" ? "new-password" : "current-password"} minLength="8" placeholder="At least 8 characters" required />{authMode === "signup" && <><label htmlFor="confirm-password">Confirm password</label><input id="confirm-password" name="confirmPassword" type="password" autoComplete="new-password" minLength="8" placeholder="Enter your password again" required /></>}<button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Please wait…" : authMode === "signup" ? "Create account" : "Sign in"} <span>→</span></button></form>{authMode === "signin" && <button className="auth-inline-link" onClick={() => { setAuthError(""); setAuthNotice(""); go("Reset Password"); }}>Forgot password?</button>}<button className="quiet-link" onClick={() => { setAuthMode((value) => value === "signup" ? "signin" : "signup"); setAuthError(""); setAuthNotice(""); }}>{authMode === "signup" ? "Already have an account? Sign in" : "New here? Create an account"}</button><small className="auth-note">Sign-in is secured by Firebase. Your study data syncs with Supabase.</small></div></Content>}
       {screen === "Auth Confirmation" && <Content title="Check your email" subtitle="One quick step to activate your account." back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">✉</div><h2>Confirm your email</h2><p className="auth-feedback" role="status">{authNotice || `We sent a confirmation link to ${authEmail}. Open it to activate your account, then come back here.`}</p>{authError && <p className="auth-feedback error" role="alert">{authError}</p>}<button className="primary-button full-button" onClick={confirmFirebaseEmail} disabled={authBusy}>{authBusy ? "Checking…" : "I’ve verified my email"} <span>→</span></button><button className="quiet-link" onClick={resendSignupConfirmation} disabled={authBusy}>{authBusy ? "Sending…" : "Resend confirmation email"}</button><button className="quiet-link" onClick={async () => { cacheWriteAllowedRef.current = false; if (getFirebaseAuth().currentUser) await firebaseSignOut(getFirebaseAuth()); await clearAppSnapshot(); setAuthMode("signin"); setAuthError(""); setAuthNotice(""); go("Auth"); }}>Use a different account</button></div></Content>}
       {screen === "Reset Password" && <Content title="Reset your password" subtitle={user ? "Choose a new password for your account." : "Enter your account email and we’ll send a secure reset link."} back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">☁</div><h2>{user ? "Choose a new password." : "Get back into your account."}</h2>{authError && <p className="auth-feedback error" role="alert">{authError}</p>}{user ? <form className="auth-form" onSubmit={updatePassword}><label htmlFor="new-password">New password</label><input id="new-password" name="newPassword" type="password" autoComplete="new-password" minLength="8" placeholder="At least 8 characters" required /><label htmlFor="confirm-new-password">Confirm new password</label><input id="confirm-new-password" name="confirmPassword" type="password" autoComplete="new-password" minLength="8" placeholder="Enter it again" required /><button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Updating…" : "Update password"} <span>→</span></button></form> : <form className="auth-form" onSubmit={sendPasswordReset}><label htmlFor="reset-email">Email address</label><input id="reset-email" type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="you@example.com" required /><button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Sending…" : "Send reset link"} <span>→</span></button></form>}</div></Content>}
       {screen === "Reset Email Sent" && <Content title="Check your email" subtitle="Use the secure link to set a new password." back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">✉</div><h2>Reset link sent</h2><p className="auth-feedback" role="status">{authNotice}</p><button className="primary-button full-button" onClick={() => go("Auth")}>Back to sign in <span>→</span></button><button className="quiet-link" onClick={() => go("Reset Password")}>Try another email</button></div></Content>}
 
-      {screen === "Subscription" && <Content className="membership-page" title="Manage Membership" subtitle="" back={() => go("My Profile")}><div className="membership-active"><span aria-hidden="true">♛</span><div><small>You’re on</small><b>{activeMembership?.plan?.name ? `${activeMembership.plan.name} Plan` : "Free Plan"}</b>{activeMembership?.ends_at && <small>Your membership ends on {new Date(activeMembership.ends_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}</small>}</div>{activeMembership && <i>Premium</i>}</div><h2 className="membership-section-label">Choose a Plan</h2><div className="membership-options">{membershipPlans.length ? membershipPlans.map((plan) => <button type="button" key={plan.id} className={`membership-option ${membershipChoice === plan.name ? "selected" : ""}`} aria-pressed={membershipChoice === plan.name} onClick={() => setMembershipChoice(plan.name)}><span className="membership-radio" /><span className="membership-plan-copy"><b>{plan.name}</b><small>{plan.description || "Full access to PYQs, notes, tests and explanations."}</small></span><strong>₹{(plan.amount_paise / 100).toLocaleString("en-IN")}<small>{plan.period === "monthly" ? "per month" : plan.period === "quarterly" ? "for 3 months" : "for 12 months"}</small></strong></button>) : <p className="subject-performance-empty">Membership plans will appear after the admin publishes them.</p>}</div><button className="primary-button full-button" type="button" onClick={startMembershipCheckout} disabled={!membershipPlans.length || membershipBusy}>{membershipBusy ? "Starting checkout…" : "Subscribe with Razorpay"}</button><section className="payment-history"><div><h2>Payment History</h2><button type="button" onClick={refreshMembershipHistory}>Refresh</button></div>{membershipHistory.length ? membershipHistory.map((payment) => <div className="payment-history-row" key={payment.id}><span><b>{payment.plan?.name || payment.plan_key || "Membership"}</b><small>{payment.paid_at ? new Date(payment.paid_at).toLocaleDateString("en-IN") : new Date(payment.created_at).toLocaleDateString("en-IN")} · {payment.razorpay_payment_id || "Payment pending"}</small></span><strong>₹{(payment.amount_paise / 100).toLocaleString("en-IN")}<small>{["captured", "success", "paid"].includes(String(payment.status).toLowerCase()) ? "Success" : String(payment.status).toLowerCase() === "failed" ? "Failed" : "Pending"}</small></strong></div>) : <p>{user ? "No payments yet" : "Sign in to view payment history."}</p>}</section><button className="membership-support" onClick={() => setToast("Subscription support contact will be available when the client provides the support number.")}><span aria-hidden="true">◉</span><span><b>Need help with your subscription?</b><small>Contact us on WhatsApp</small></span><i>›</i></button></Content>}
+      {screen === "Subscription" && <Content className="membership-page" title="Manage Membership" subtitle="" back={() => go("My Profile")}><div className="membership-active"><span aria-hidden="true">♛</span><div><small>You’re on</small><b>{membershipStatus.state === "loading" ? "Checking membership…" : membershipStatus.state === "unavailable" ? "Status unavailable" : activeMembership ? `${activeMembership.plan?.name || "Active Membership"} Plan` : "Free Plan"}</b>{activeMembership?.ends_at && <small>Your membership ends on {new Date(activeMembership.ends_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}</small>}</div>{activeMembership && <i>Premium</i>}</div><h2 className="membership-section-label">Choose a Plan</h2><div className="membership-options">{membershipPlans.length ? membershipPlans.map((plan) => <button type="button" key={plan.id} className={`membership-option ${membershipChoice === plan.name ? "selected" : ""}`} aria-pressed={membershipChoice === plan.name} onClick={() => setMembershipChoice(plan.name)}><span className="membership-radio" /><span className="membership-plan-copy"><b>{plan.name}</b><small>{plan.description || "Full access to PYQs, notes, tests and explanations."}</small></span><strong>₹{(plan.amount_paise / 100).toLocaleString("en-IN")}<small>{plan.period === "monthly" ? "per month" : plan.period === "quarterly" ? "for 3 months" : "for 12 months"}</small></strong></button>) : <p className="subject-performance-empty">Membership plans will appear after the admin publishes them.</p>}</div><button className="primary-button full-button" type="button" onClick={startMembershipCheckout} disabled={!membershipPlans.length || membershipBusy}>{membershipBusy ? "Starting checkout…" : "Subscribe with Razorpay"}</button><section className="payment-history"><div><h2>Payment History</h2><button type="button" onClick={refreshMembershipData}>Refresh</button></div>{membershipHistory.length ? membershipHistory.map((payment) => <div className="payment-history-row" key={payment.id}><span><b>{payment.plan?.name || payment.plan_key || "Membership"}</b><small>{payment.paid_at ? new Date(payment.paid_at).toLocaleDateString("en-IN") : new Date(payment.created_at).toLocaleDateString("en-IN")} · {payment.razorpay_payment_id || "Payment pending"}</small></span><strong>₹{(payment.amount_paise / 100).toLocaleString("en-IN")}<small>{["captured", "success", "paid"].includes(String(payment.status).toLowerCase()) ? "Success" : String(payment.status).toLowerCase() === "failed" ? "Failed" : "Pending"}</small></strong></div>) : <p>{user ? "No payments yet" : "Sign in to view payment history."}</p>}</section><button className="membership-support" onClick={() => setToast("Subscription support contact will be available when the client provides the support number.")}><span aria-hidden="true">◉</span><span><b>Need help with your subscription?</b><small>Contact us on WhatsApp</small></span><i>›</i></button></Content>}
 
       {screen === "Admin" && user?.role === "admin" && <Content title="Admin overview" subtitle="Manage the PYQ Cloud experience" back={() => go("Home")}><Empty icon="⚙" title="Open the admin workspace" text="Question management is available in the secure web admin panel." /><button className="primary-button full-button" onClick={() => window.location.assign("/admin")}>Open admin panel <span>→</span></button></Content>}
 
