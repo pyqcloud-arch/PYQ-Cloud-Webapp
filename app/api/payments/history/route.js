@@ -1,5 +1,6 @@
 import { authorizeAppUser } from "../../../../lib/supabase/user-server";
 import { adminResponse } from "../../../../lib/supabase/admin-server";
+import { getCurrentMembership } from "../../../../lib/membership/access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -8,21 +9,21 @@ export async function GET(request) {
   const auth = await authorizeAppUser(request);
   if (auth.error) return auth.error;
 
-  const [{ data: payments, error: paymentError }, { data: membership, error: membershipError }] = await Promise.all([
-    auth.database.from("membership_payments")
-      .select("id,user_id,plan_id,plan_key,amount_paise,currency,status,paid_at,created_at,razorpay_order_id,razorpay_payment_id")
-      .eq("user_id", auth.profileId).order("created_at", { ascending: false }).limit(20),
-    auth.database.from("memberships")
-      .select("id,status,starts_at,ends_at,plan_id")
-      .eq("user_id", auth.profileId).eq("status", "active")
-      .gt("ends_at", new Date().toISOString()).order("ends_at", { ascending: false }).limit(1).maybeSingle(),
-  ]);
-  if (paymentError || membershipError) {
+  const { data: payments, error: paymentError } = await auth.database.from("membership_payments")
+    .select("id,user_id,plan_id,plan_key,amount_paise,currency,status,paid_at,created_at,razorpay_order_id,razorpay_payment_id")
+    .eq("user_id", auth.profileId).order("created_at", { ascending: false }).limit(20);
+  let membership;
+  try {
+    membership = await getCurrentMembership(auth.database, auth.profileId);
+  } catch (membershipError) {
     console.error("[payments/history] Database query failed", {
-      paymentCode: paymentError?.code, paymentMessage: paymentError?.message,
       membershipCode: membershipError?.code, membershipMessage: membershipError?.message,
     });
     return adminResponse({ error: "Could not load your membership details." }, 500);
+  }
+  if (paymentError) {
+    console.error("[payments/history] Could not load payment history", { code: paymentError.code, message: paymentError.message });
+    return adminResponse({ error: "Could not load your payment history." }, 500);
   }
   const planIds = [...new Set([membership?.plan_id, ...(payments || []).map((payment) => payment.plan_id)].filter(Boolean))];
   let plansById = {};
@@ -37,6 +38,6 @@ export async function GET(request) {
   }
   return adminResponse({
     payments: (payments || []).map((payment) => ({ ...payment, plan: plansById[payment.plan_id] || null })),
-    membership: membership ? { ...membership, plan: plansById[membership.plan_id] || null } : null,
+    membership: membership ? { ...membership, plan: membership.plan || plansById[membership.plan_id] || null } : null,
   });
 }
