@@ -18,6 +18,7 @@ import {
 } from "firebase/auth";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { createGoogleProvider, getFirebaseApp, getFirebaseAuth } from "../lib/firebase/client";
+import { getMembershipAccess } from "../lib/membership/access";
 
 const explanationTags = new Set([
   "p", "strong", "b", "em", "i", "ul", "ol", "li", "br",
@@ -120,6 +121,7 @@ function PracticeStartButton({ onClick, disabled = false, className = "" }) {
 }
 
 const navItems = ["Home", "Tests", "Bookmarks"];
+const membershipProtectedScreens = new Set(["Tests", "Test Results", "Test Review", "Practice by Year", "Practice by Subject", "Subject Topics", "Year Questions", "Random Practice", "Mistake Book", "Mistake List", "Practice"]);
 const DAILY_QUESTION_GOAL = 15;
 const practiceSubjectCatalog = ["Polity", "Economy", "Geography", "History", "Art and Culture", "International relations", "Science and Technology", "Environment", "Current Affairs", "Miscellaneous"];
 const subjectAliases = { "polity & governance": "Polity", "economy & social development": "Economy", "history & culture": "History", "environment & ecology": "Environment", "current affairs & ir": "Current Affairs", "science & technology": "Science and Technology" };
@@ -314,7 +316,6 @@ async function syncFirebaseProfile(firebaseUser) {
 }
 
 const unauthenticatedScreens = new Set(["Welcome", "Auth", "Phone Auth", "Verify Phone", "Auth Confirmation", "Reset Password", "Reset Email Sent"]);
-const membershipProtectedScreens = new Set(["Tests", "Practice", "Test Results", "Test Review"]);
 function hasCompletedOnboarding(user) {
   if (!user?.id) return false;
   return Boolean(user.user_metadata?.onboarding_completed);
@@ -413,7 +414,8 @@ export default function Page() {
   const [membershipBusy, setMembershipBusy] = useState(false);
   const [membershipHistory, setMembershipHistory] = useState([]);
   const [activeMembership, setActiveMembership] = useState(null);
-  const [membershipStatus, setMembershipStatus] = useState({ state: "loading", active: false, error: null });
+  const [membershipAccess, setMembershipAccess] = useState({ eligible: false, status: "loading", plan: null, endsAt: null });
+  const membershipCacheRef = useRef({ userId: null, expiresAt: 0, access: null, membership: null, promise: null });
   const [profileName, setProfileName] = useState("");
   const [avatarUrl, setAvatarUrl] = useState("");
   const [avatarBusy, setAvatarBusy] = useState(false);
@@ -549,8 +551,7 @@ export default function Page() {
           }
           setToast("Payment successful. Your membership is active.");
           try { await updateUserMetadata({ membership_plan: selectedPlan.name, membership_ends_at: verifyResult.endsAt }); } catch {}
-          await refreshMembershipHistory();
-          await refreshMembershipStatus();
+          await refreshMembershipHistory({ force: true });
         },
       });
       checkout.on("payment.failed", async (failure) => {
@@ -561,7 +562,7 @@ export default function Page() {
             headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
             body: JSON.stringify({ orderId: failedOrderId, paymentId: failure?.error?.metadata?.payment_id || null }),
           });
-          await refreshMembershipHistory();
+          await refreshMembershipHistory({ force: true });
         } catch (error) { console.error("Could not update failed payment status", error); }
         setToast(failure?.error?.description || "Payment failed. You can try again.");
       });
@@ -569,68 +570,62 @@ export default function Page() {
     } catch (error) { setToast(error.message || "Could not start payment."); }
     finally { setMembershipBusy(false); }
   };
-  const refreshMembershipHistory = useCallback(async () => {
-    if (!user) { setMembershipHistory([]); setActiveMembership(null); return; }
+  const refreshMembershipHistory = useCallback(async ({ force = false } = {}) => {
+    if (!user?.id) {
+      membershipCacheRef.current = { userId: null, expiresAt: 0, access: null, membership: null, promise: null };
+      setMembershipHistory([]); setActiveMembership(null);
+      setMembershipAccess({ eligible: false, status: "free", plan: null, endsAt: null });
+      return;
+    }
+    const cache = membershipCacheRef.current;
+    if (!force && cache.userId === user.id && cache.access && cache.expiresAt > Date.now()) return cache.access;
+    if (!force && cache.userId === user.id && cache.promise) return cache.promise;
+    setMembershipAccess((current) => current.status !== "loading" ? current : { eligible: false, status: "loading", plan: null, endsAt: null });
+    const requestedUserId = user.id;
+    const pending = (async () => {
     try {
       let accessToken;
       if (user.authProvider === "firebase") accessToken = await getFirebaseAuth().currentUser?.getIdToken();
       else accessToken = (await supabase.auth.getSession()).data.session?.access_token;
-      if (!accessToken) return;
+      if (!accessToken) throw new Error("Sign in again to check your membership.");
       const response = await fetch("/api/payments/history", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "Could not load payment history.");
+      if (!response.ok) throw new Error(result.error || "Could not load membership and payment history.");
+      if (userRef.current?.id !== requestedUserId) return null;
+      const membership = result.membership || null;
+      const access = getMembershipAccess(membership);
       setMembershipHistory(result.payments || []);
-      setActiveMembership(result.membership || null);
-    } catch (error) { console.error("Could not refresh membership history", error); }
-  }, [user]);
-  useEffect(() => { refreshMembershipHistory(); }, [refreshMembershipHistory]);
-  const refreshMembershipStatus = useCallback(async ({ showLoading = false } = {}) => {
-    if (!user) {
-      setActiveMembership(null);
-      setMembershipStatus({ state: "inactive", active: false, error: null });
-      return { active: false, reason: "inactive" };
-    }
-    if (showLoading) setMembershipStatus((current) => ({ ...current, state: "loading", error: null }));
-    try {
-      let accessToken;
-      if (user.authProvider === "firebase") accessToken = await getFirebaseAuth().currentUser?.getIdToken();
-      else accessToken = (await supabase.auth.getSession()).data.session?.access_token;
-      if (!accessToken) throw new Error("Your sign-in session is unavailable.");
-      const response = await fetch("/api/membership/status", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not verify membership status.");
-      const active = Boolean(result.active && result.membership);
-      setActiveMembership(result.membership || null);
-      setMembershipStatus({ state: active ? "active" : "inactive", active, error: null });
-      return { active, reason: active ? null : "inactive" };
+      setActiveMembership(access.eligible ? membership : null);
+      setMembershipAccess({ ...access, plan: membership?.plan || null });
+      membershipCacheRef.current = { userId: requestedUserId, expiresAt: Date.now() + 5 * 60 * 1000, access, membership, promise: null };
+      if (access.eligible) {
+        fetchAllQuestions().then((rows) => {
+          if (userRef.current?.id === requestedUserId) setQuestions(rows);
+        }).catch((questionError) => console.error("Could not load questions for this membership", questionError));
+      }
+      return access;
     } catch (error) {
-      setActiveMembership(null);
-      setMembershipStatus({ state: "unavailable", active: false, error: error.message || "Membership status is unavailable." });
-      return { active: false, reason: "unavailable" };
+      console.error("Could not refresh membership data", error);
+      if (userRef.current?.id === requestedUserId && !membershipCacheRef.current.access) setMembershipAccess({ eligible: false, status: "unavailable", plan: null, endsAt: null });
+      throw error;
     }
-  }, [user]);
-  const refreshMembershipData = useCallback(async () => {
-    await Promise.all([refreshMembershipHistory(), refreshMembershipStatus()]);
-  }, [refreshMembershipHistory, refreshMembershipStatus]);
+    })();
+    membershipCacheRef.current = { ...membershipCacheRef.current, userId: requestedUserId, promise: pending };
+    return pending;
+  }, [user?.id, user?.authProvider]);
+  const userRef = useRef(user);
+  userRef.current = user;
+  const refreshMembershipNow = () => refreshMembershipHistory({ force: true }).catch((error) => setToast(error.message || "Could not refresh membership."));
   useEffect(() => {
-    if (!user) {
+    if (!user?.id) { void refreshMembershipHistory(); return; }
+    const cache = membershipCacheRef.current;
+    if (cache.userId !== user.id || !cache.access) {
+      setMembershipAccess((current) => current.status === "loading" ? current : { eligible: false, status: "loading", plan: null, endsAt: null });
+      setMembershipHistory([]);
       setActiveMembership(null);
-      setMembershipStatus({ state: "inactive", active: false, error: null });
-      return undefined;
+      void refreshMembershipHistory().catch(() => {});
     }
-    setActiveMembership(null);
-    setMembershipStatus({ state: "loading", active: false, error: null });
-    void refreshMembershipStatus();
-    const refreshOnReturn = () => { if (document.visibilityState === "visible") void refreshMembershipStatus(); };
-    const interval = window.setInterval(() => { void refreshMembershipStatus(); }, 60000);
-    window.addEventListener("focus", refreshOnReturn);
-    document.addEventListener("visibilitychange", refreshOnReturn);
-    return () => {
-      window.clearInterval(interval);
-      window.removeEventListener("focus", refreshOnReturn);
-      document.removeEventListener("visibilitychange", refreshOnReturn);
-    };
-  }, [user?.id, refreshMembershipStatus]);
+  }, [user?.id, refreshMembershipHistory]);
   useEffect(() => {
     if (!user?.id) { setNotifications([]); setUnreadNotifications(0); setNotificationOpen(false); return undefined; }
     refreshNotifications();
@@ -1087,7 +1082,7 @@ export default function Page() {
           if (landingScreen === "Account Settings") setAccountEditing(true);
           resetNavigation(landingScreen);
         }
-        else if (_event === "SIGNED_OUT") { void clearAppSnapshot(); resetNavigation("Welcome"); }
+        else if (_event === "SIGNED_OUT") { membershipCacheRef.current = { userId: null, expiresAt: 0, access: null, membership: null, promise: null }; setMembershipAccess({ eligible: false, status: "free", plan: null, endsAt: null }); void clearAppSnapshot(); resetNavigation("Welcome"); }
         if (_event === "SIGNED_OUT") cacheWriteAllowedRef.current = false;
         else if (_event === "SIGNED_IN") cacheWriteAllowedRef.current = true;
         if (_event === "SIGNED_IN" || _event === "SIGNED_OUT") setAuthReady(true);
@@ -1113,18 +1108,6 @@ export default function Page() {
       displayMode.removeEventListener?.("change", onDisplayModeChange);
     };
   }, []);
-
-  useEffect(() => {
-    if (!authReady || !user) { setQuestions([]); return undefined; }
-    let active = true;
-    setQuestions([]);
-    fetchAllQuestions().then((rows) => {
-      if (active) setQuestions(rows);
-    }).catch((error) => {
-      if (active) console.error("Could not load questions for this account", error);
-    });
-    return () => { active = false; };
-  }, [authReady, user?.id]);
 
   useEffect(() => {
     if (!cacheWriteAllowedRef.current || !authReady || !user || unauthenticatedScreens.has(screen)) return;
@@ -1154,32 +1137,6 @@ export default function Page() {
     submittedTest, testReviewIndex, testResultFilter, selectedTopics, topicQuestionCount, bookmarkSearch, bookmarkTopic, bookmarkSort,
     randomCount, includeAttempted, randomQuestionDeck, activeRandomQuestionIds, seconds, focusMinutes, timerMinutes, timerDurationDraft, timerRunning,
     meditationMinutes, meditationSeconds, meditationRunning, mode, subject, analytics, homeNote, musicSettings]);
-  useEffect(() => {
-    let active = true;
-    const refreshQuestionBank = async () => {
-      try {
-        const rows = await fetchAllQuestions();
-        if (active) {
-          setQuestions(rows);
-        }
-      } catch (error) {
-        console.error("Could not refresh the question bank", error);
-      }
-    };
-    const onReturn = () => {
-      if (document.visibilityState === "visible") refreshQuestionBank();
-    };
-    const onPageShow = (event) => { if (event.persisted) onReturn(); };
-    window.addEventListener("focus", onReturn);
-    document.addEventListener("visibilitychange", onReturn);
-    window.addEventListener("pageshow", onPageShow);
-    return () => {
-      active = false;
-      window.removeEventListener("focus", onReturn);
-      document.removeEventListener("visibilitychange", onReturn);
-      window.removeEventListener("pageshow", onPageShow);
-    };
-  }, []);
   useEffect(() => {
     if (!hydrated) return undefined;
     if (!user) {
@@ -1271,7 +1228,22 @@ export default function Page() {
   useEffect(() => {
     if (authReady && !user && !unauthenticatedScreens.has(screen)) resetNavigation("Welcome");
   }, [authReady, user, screen]);
-  const navigate = (next, { skipCurrentHistory = false } = {}) => {
+  const go = (next, { skipCurrentHistory = false } = {}) => {
+    if (membershipProtectedScreens.has(next) && !membershipAccess.eligible) {
+      if (membershipAccess.status === "loading" && user?.id) {
+        setToast("Checking your membership…");
+        refreshMembershipHistory().then((access) => {
+          if (access?.eligible) go(next, { skipCurrentHistory });
+          else go("Subscription", { skipCurrentHistory: true });
+        }).catch(() => go("Subscription", { skipCurrentHistory: true }));
+        return;
+      }
+      if (membershipAccess.status === "loading") setToast("Checking your membership. Please try again in a moment.");
+      else if (membershipAccess.status === "unavailable") setToast("Could not verify your membership. Refresh and try again.");
+      else setToast("An active membership is required. Choose a plan to continue.");
+      if (screenRef.current !== "Subscription") go("Subscription", { skipCurrentHistory: true });
+      return;
+    }
     const current = screenRef.current;
     if (next !== current) {
       if (!skipCurrentHistory) screenHistoryRef.current.push(current);
@@ -1282,24 +1254,12 @@ export default function Page() {
     }
     setDrawer(false); setSelected(null); setAnswerChecked(false); setEliminated([]); if (next === "Practice") setPracticeFinished(false);
   };
-  const go = (next, options = {}) => {
-    if (!membershipProtectedScreens.has(next)) return navigate(next, options);
-    void refreshMembershipStatus({ showLoading: true }).then((result) => {
-      if (result.active) { navigate(next, options); return; }
-      setShowTestRules(false); setPendingTest(null); setTimerRunning(false); setTestInProgress(false);
-      setToast(result.reason === "unavailable"
-        ? "We couldn’t verify your membership. Please try again from Membership."
-        : "An active membership is required to use Tests and Practice.");
-      navigate("Subscription");
-    });
-  };
   useEffect(() => {
-    if (!authReady || !user || !membershipProtectedScreens.has(screen) || membershipStatus.state === "loading" || membershipStatus.active) return;
-    setToast(membershipStatus.state === "unavailable"
-      ? "We couldn’t verify your membership. Please try again from Membership."
-      : "An active membership is required to use Tests and Practice.");
-    go("Subscription");
-  }, [authReady, user?.id, screen, membershipStatus.state, membershipStatus.active]);
+    if (!membershipProtectedScreens.has(screen) || membershipAccess.eligible || membershipAccess.status === "loading") return;
+    screenHistoryRef.current = [];
+    screenRef.current = "Subscription";
+    setScreen("Subscription");
+  }, [screen, membershipAccess.eligible, membershipAccess.status]);
   const confirmEndPractice = () => {
     setShowEndPracticeDialog(false);
     practiceBackApprovedRef.current = true;
@@ -1320,26 +1280,6 @@ export default function Page() {
       practiceBackApprovedRef.current = false;
       const previousScreen = screenHistoryRef.current.pop();
       if (previousScreen) {
-        if (membershipProtectedScreens.has(previousScreen)) {
-          const endingPractice = screenRef.current === "Practice";
-          void refreshMembershipStatus({ showLoading: true }).then((result) => {
-            if (!result.active) {
-              setToast(result.reason === "unavailable"
-                ? "We couldn’t verify your membership. Please try again from Membership."
-                : "An active membership is required to use Tests and Practice.");
-              navigate("Subscription");
-              return;
-            }
-            screenRef.current = previousScreen;
-            setScreen(previousScreen);
-            setSelected(null); setAnswerChecked(false); setEliminated([]);
-            if (endingPractice) {
-              setQuestionIndex(0); setPracticeElapsedSeconds(0); setPracticeFinished(false); setReviewQuestionPrompt("");
-              setTimerRunning(false); setTestInProgress(false); setTestQuestions([]); setTestAnswers({}); setTestReviewFlags([]);
-            }
-          });
-          return;
-        }
         const endingPractice = screenRef.current === "Practice";
         screenRef.current = previousScreen;
         setScreen(previousScreen);
@@ -1447,6 +1387,7 @@ export default function Page() {
     setEliminated((value) => [...value, index]);
   };
   const startConfiguredTest = (scope, count, duration) => {
+    if (!membershipAccess.eligible) { go("Tests"); return; }
     testSubmitBusyRef.current = false;
     const pool = questions.filter((item) => canonicalSubject(item.subject).toLowerCase() === canonicalSubject(scope).toLowerCase() || String(item.year) === scope);
     if (!pool.length) { setToast(`No questions are available for ${scope} yet`); return; }
@@ -1644,6 +1585,7 @@ export default function Page() {
     setToast("Note deleted");
   };
   const startPractice = (name, reviewPrompt = "") => {
+    if (!membershipAccess.eligible) { go("Practice by Subject"); return; }
     setActiveRandomQuestionIds([]);
     setPracticeReturnScreen(screen === "Mistake List" ? "Mistake Book" : screen === "Random Practice" || screen === "Practice by Year" ? screen : "Practice by Subject");
     setReviewQuestionPrompt(reviewPrompt); setQuestionIndex(0); setSubject(name); setPracticeFinished(false);
@@ -2105,7 +2047,9 @@ export default function Page() {
   const referralCode = user?.user_metadata?.referral_code || (user?.id ? `PYQ${user.id.replace(/-/g, "").slice(0, 6).toUpperCase()}` : "PYQCLOUD");
 
   if (!authReady || (!user && !unauthenticatedScreens.has(screen))) return <main className="app-shell"><div className="phone-screen auth-pending" aria-hidden="true" />{/** Keep session recovery quiet; don't replace app transitions with a visible loader. */}</main>;
-  if (membershipProtectedScreens.has(screen) && membershipStatus.state !== "active") return <main className="app-shell"><div className="phone-screen auth-pending" role="status" aria-live="polite">Checking membership access…</div></main>;
+  if (membershipProtectedScreens.has(screen) && !membershipAccess.eligible) {
+    return <main className="app-shell"><div className="phone-screen auth-pending" role="status">{membershipAccess.status === "loading" ? "Checking your membership…" : "An active membership is required to access this section."}</div></main>;
+  }
 
   return <main className="app-shell">
     <audio id="pyq-background-music" src={musicSettings.trackUrl || "/audio/pyq-focus.wav"} loop preload="none" onEnded={() => setMusicPlaying(false)} />
@@ -2121,7 +2065,7 @@ export default function Page() {
           ].map(([group, items]) => <div className="desktop-nav-group" key={group}><small>{group}</small>{items.map(([item, asset]) => <button key={item} className={`desktop-nav-item ${screen === item || (screen === "Practice" && item === "Home") || (screen === "Mistake List" && item === "Mistake Book") ? "active" : ""}`} onClick={() => go(item)}><img src={asset} alt="" /><span>{item}</span></button>)}</div>)}
           {user?.role === "admin" && <button className="desktop-nav-item desktop-admin-link" onClick={() => window.location.assign("/admin")}><span className="desktop-admin-icon" aria-hidden="true">⚙</span><span>Admin panel</span></button>}
         </nav>
-        <button type="button" className="desktop-sidebar-bottom" onClick={() => go("Subscription")}><span className="desktop-plan-icon">✦</span><span><b>{membershipStatus.state === "loading" ? "Checking membership…" : membershipStatus.state === "unavailable" ? "Membership unavailable" : activeMembership ? `${activeMembership.plan?.name || "Active membership"} plan` : "Free plan"}</b><small>{activeMembership?.ends_at ? `Active until ${new Date(activeMembership.ends_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}` : membershipStatus.state === "unavailable" ? "Status unavailable" : "View membership plans"}</small></span><i>›</i></button>
+       <button type="button" className="desktop-sidebar-bottom" onClick={() => go("Subscription")}><span className="desktop-plan-icon">✦</span><span><b>{membershipAccess.eligible ? `${membershipAccess.plan?.name || "Premium"} plan` : membershipAccess.status === "loading" ? "Checking membership…" : "Free plan"}</b><small>{membershipAccess.eligible ? "Active membership" : membershipAccess.status === "expired" ? "Membership expired" : "View membership plans"}</small></span><i>›</i></button>
       </aside>}
       {user && <header className="desktop-header">
         <div className="desktop-breadcrumb"><span>PYQ CLOUD</span><b>{screen === "Home" ? "Overview" : screen}</b></div>
@@ -2143,7 +2087,8 @@ export default function Page() {
       <button className="icon-button notification" aria-label="Notifications" aria-expanded={notificationOpen} onClick={openNotifications}><img src={figmaAsset.bell} alt="" />{unreadNotifications > 0 && <i className="notification-unread-dot" aria-label={`${unreadNotifications} unread notifications`} />}</button>
       </header>}
 
-      {user && notificationOpen && <div className="notification-panel" role="dialog" aria-label="Notifications"><div className="notification-panel-heading"><div><b>Notifications</b><small>{unreadNotifications ? `${unreadNotifications} unread` : "You’re all caught up"}</small></div><button aria-label="Close notifications" onClick={() => setNotificationOpen(false)}>×</button></div><div className="notification-panel-list">{notificationBusy ? <p className="notification-empty">Loading notifications…</p> : notificationError && !notifications.length ? <p className="notification-empty">{notificationError}</p> : notifications.length ? notifications.map((item) => <button type="button" className={`notification-item${item.read ? " read" : ""}`} key={item.id} onClick={() => { setNotificationOpen(false); if (item.target_url && item.target_url !== "/") window.location.assign(item.target_url); }}><b>{item.title}</b><span>{item.body}</span><time>{new Date(item.created_at).toLocaleString()}</time></button>) : <p className="notification-empty">No notifications yet. New question sets and admin updates will appear here.</p>}</div>{notificationError && notifications.length > 0 && <p className="notification-inline-error">{notificationError}</p>}{!pushSubscribed && <button className="notification-enable-push" type="button" onClick={enablePushNotifications} disabled={pushBusy}>{pushBusy ? "Enabling…" : "Enable push alerts on this device"}</button>}{pushSubscribed && <p className="notification-push-enabled">Push alerts are enabled on this device.</p>}</div>}
+      {user && notificationOpen && <div className="notification-panel" role="dialog" aria-label="Notifications"><div className="notification-panel-heading"><div><b>Notifications</b><small>{unreadNotifications ? `${unreadNotifications} unread` : "You’re all caught up"}</small></div><button aria-label="Close notifications" onClick={() => setNotificationOpen(false)}>×</button></div><div className="notification-panel-list">{notificationBusy ? <p className="notification-empty">Loading notifications…</p> : notificationError && !notifications.length ? <p className="notification-empty">{notificationError}</p> : notifications.length ? notifications.map((item) => <button type="button" className={
+otification-item${item.read ? " read" : ""}`} key={item.id} onClick={() => { setNotificationOpen(false); if (item.target_url && item.target_url !== "/") window.location.assign(item.target_url); }}><b>{item.title}</b><span>{item.body}</span><time>{new Date(item.created_at).toLocaleString()}</time></button>) : <p className="notification-empty">No notifications yet. New question sets and admin updates will appear here.</p>}</div>{notificationError && notifications.length > 0 && <p className="notification-inline-error">{notificationError}</p>}{!pushSubscribed && <button className="notification-enable-push" type="button" onClick={enablePushNotifications} disabled={pushBusy}>{pushBusy ? "Enabling…" : "Enable push alerts on this device"}</button>}{pushSubscribed && <p className="notification-push-enabled">Push alerts are enabled on this device.</p>}</div>}
 
       {screen === "Home" && <section className="home-page">
         <div className="greeting-row"><div><p className="eyebrow">{timeGreeting}{firstName ? <>, <b>{firstName} 👋</b></> : ""}</p><h1>PYQs (2013-2026) are<br />ready for you.</h1></div><div className="cloud-mascot" role="img" aria-label="PYQ Cloud animated mascot"><Lottie className="home-mascot-animation" src="/mascot-lottie/cloudy-idle.json?v=figma-home-20261028" autoplay loop /></div></div>
@@ -2268,7 +2213,8 @@ export default function Page() {
       {screen === "Mistake Book" && <Content className="mistake-page" title="Mistake Book" subtitle="Practice PYQs you got wrong and improve your accuracy." back={() => go("Home")} character="reading"><div className="mistake-summary"><strong>{mistakes.length}</strong><span><b>Total Mistakes</b><small>across all subjects</small></span></div><button className="choice-row mistake-action" onClick={() => { setMistakeSubjectFilter("All subjects"); setMistakeSort("Newest"); setMistakeSearch(""); go("Mistake List"); }}><span className="subject-glyph hue-1"><MistakeChartIcon /></span><span><b>View all mistakes</b><small>Review all incorrect PYQs in one place.</small></span><span className="mistake-action-chevron" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="m8 4 8 8-8 8" /></svg></span></button><section className={`mistake-subject-group${showMistakeSubjectPicker ? " is-open" : ""}`}><button className="choice-row mistake-action" aria-expanded={showMistakeSubjectPicker} onClick={() => setShowMistakeSubjectPicker((value) => !value)}><span className="subject-glyph hue-1"><MistakeChartIcon /></span><span><b>View by subject</b><small>Focus on mistakes subject-wise.</small></span><span className="chevron"><svg viewBox="0 0 24 24" aria-hidden="true"><path d={showMistakeSubjectPicker ? "m5 16 7-8 7 8" : "m8 4 8 8-8 8"} /></svg></span></button>{showMistakeSubjectPicker && <div className="mistake-subject-panel"><label id="mistake-subject-label">Select Subject</label><div className={`mistake-subject-select-wrap${showMistakeSubjectOptions ? " options-open" : ""}`}><svg className="mistake-select-subject-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7M4 10h16M5 10v9m5-9v9m4-9v9m5-9v9M3 19h18M2 22h20" /></svg><button type="button" id="mistake-subject-select" className="mistake-subject-select-trigger" role="combobox" aria-labelledby="mistake-subject-label" aria-haspopup="listbox" aria-expanded={showMistakeSubjectOptions} aria-controls="mistake-subject-options" onClick={() => setShowMistakeSubjectOptions((value) => !value)} onKeyDown={(event) => { if (event.key === "Escape") setShowMistakeSubjectOptions(false); if (event.key === "ArrowDown" && !showMistakeSubjectOptions) { event.preventDefault(); setShowMistakeSubjectOptions(true); requestAnimationFrame(() => document.querySelector("#mistake-subject-options [role=option]")?.focus()); } }}>{mistakeSubjectSelection || "Choose a subject"}</button><svg className="mistake-select-chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m4 8 8 8 8-8" /></svg></div>{showMistakeSubjectOptions && <div className="mistake-subject-options" id="mistake-subject-options" role="listbox" aria-labelledby="mistake-subject-label"><button type="button" id="mistake-subject-first-option" role="option" aria-selected={!mistakeSubjectSelection} className={!mistakeSubjectSelection ? "selected" : ""} onClick={() => { setMistakeSubjectSelection(""); setShowMistakeSubjectOptions(false); }} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setShowMistakeSubjectOptions(false); document.getElementById("mistake-subject-select")?.focus(); } else if (event.key === "ArrowDown") { event.preventDefault(); event.currentTarget.nextElementSibling?.focus(); } }}>Choose a subject</button>{mistakeSubjectOptions.map((item) => <button type="button" key={item} role="option" aria-selected={mistakeSubjectSelection === item} className={mistakeSubjectSelection === item ? "selected" : ""} onClick={() => { setMistakeSubjectSelection(item); setShowMistakeSubjectOptions(false); }} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setShowMistakeSubjectOptions(false); document.getElementById("mistake-subject-select")?.focus(); } else if (event.key === "ArrowDown") { event.preventDefault(); event.currentTarget.nextElementSibling?.focus(); } else if (event.key === "ArrowUp") { event.preventDefault(); event.currentTarget.previousElementSibling?.focus(); } }}>{item}{mistakeSubjectSelection === item && <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6" /></svg>}</button>)}</div>}<button className="primary-button" disabled={!mistakeSubjectSelection} onClick={() => { setMistakeSubjectFilter(mistakeSubjectSelection); setMistakeSort("Newest"); setMistakeSearch(""); go("Mistake List"); }}>View Mistakes <span>→</span></button></div>}</section></Content>}
       {screen === "Mistake List" && <Content className="mistake-list-page" title={mistakeSubjectFilter === "All subjects" ? "All Mistakes" : `${mistakeSubjectFilter} Mistakes`} subtitle={`${filteredMistakeItems.length} ${filteredMistakeItems.length === 1 ? "mistake" : "mistakes"}${mistakeSubjectFilter === "All subjects" ? " across all subjects" : ` in ${mistakeSubjectFilter}`}.`} back={() => go("Mistake Book")} character="reading"><div className="mistake-list-toolbar"><label><span>⌕</span><input aria-label="Search mistakes" placeholder="Search question or topic" value={mistakeSearch} onChange={(event) => setMistakeSearch(event.target.value)} /></label><select aria-label="Sort mistakes" value={mistakeSort} onChange={(event) => setMistakeSort(event.target.value)}><option value="Newest">Newest</option><option value="Oldest">Oldest</option></select></div>{filteredMistakeItems.length ? filteredMistakeItems.map((prompt,index)=>{const item=questions.find((question)=>question.prompt===prompt);return <article className="mistake-list-item" key={`${prompt}-${index}`}><span className="mistake-list-number">{index+1}</span><div><p>{questionPreviewText(prompt)}</p><small>{item?.subject || "PYQ"}</small></div><button aria-label="Review mistake" onClick={() => startPractice(item?.subject || "Polity", prompt)}>›</button></article>;}) : <Empty icon="✓" title={mistakeSearch ? "No matching mistakes" : "No mistakes to review"} text={mistakeSearch ? "Try another search or topic." : "Questions you answer incorrectly will appear here."} />}</Content>}
 
-      {screen === "Notes" && <Content className="notes-page" title="My Notes" subtitle="Jot down what matters." back={() => go("Home")} character="reading"><div className="notes-toolbar"><div><b>My Notes ({notes.length})</b><small>{notes.length ? "Tap a note to open and edit it." : "Your saved notes"}</small></div>{notes.length > 1 && <button className="text-action" onClick={() => setToast("Notes are in their saved order")}>↻ Reset Order</button>}</div>{notes.length > 0 && <div className="notes-list">{notes.map((note) => { const plainText = notePlainText(note.text); const words = plainText.split(/\s+/).filter(Boolean).length; const title = plainText.split(/\n/)[0].slice(0, 42) || "Untitled note"; return <article className={`note-card${draggedNoteId === note.id ? " dragging" : ""}`} data-note-id={note.id} key={note.id} role="button" tabIndex={0} onDragOver={(event) => { if (noteDragRef.current) { event.preventDefault(); moveNote(noteDragRef.current.id, note.id); } }} onDrop={(event) => { event.preventDefault(); finishNativeNoteDrag(); }} onClick={() => openNoteEditor(note)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openNoteEditor(note); } }}><button type="button" draggable className="note-drag-handle" aria-label={`Reorder ${title}`} onClick={(event) => event.stopPropagation()} onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; noteDragRef.current = { id: note.id, moved: true }; setDraggedNoteId(note.id); }} onDragEnd={finishNativeNoteDrag} onKeyDown={(event) => { event.stopPropagation(); if (event.key === "ArrowUp" && notes.findIndex((item) => item.id === note.id) > 0) moveNote(note.id, notes[notes.findIndex((item) => item.id === note.id) - 1].id); if (event.key === "ArrowDown" && notes.findIndex((item) => item.id === note.id) < notes.length - 1) moveNote(note.id, notes[notes.findIndex((item) => item.id === note.id) + 1].id); }} onPointerDown={(event) => startNoteDrag(event, note.id)} onPointerMove={moveNoteDrag} onPointerUp={endNoteDrag} onPointerCancel={endNoteDrag}>⠿</button><div className="note-card-copy"><b>{title}</b><small>{words} words · {note.date || "Saved note"}</small></div><button aria-label={`More options for ${title}`} aria-haspopup="menu" aria-expanded={noteMenuId === note.id} onClick={(event) => { event.stopPropagation(); setNoteMenuId((id) => id === note.id ? null : note.id); }}>⋮</button>{noteMenuId === note.id && <div className="note-actions-menu" role="menu" onClick={(event) => event.stopPropagation()}><button role="menuitem" onClick={() => openNoteEditor(note)}>Edit note</button><button role="menuitem" className="delete" onClick={() => deleteNote(note)}>Delete note</button></div>}</article>; })}</div>}{!editingNote && <div className="note-create-dock"><p>Start writing your ideas.</p><button className="primary-button" onClick={() => openNoteEditor()}>Create new note <span>＋</span></button></div>}{editingNote && <div className="note-editor-backdrop" role="presentation" onClick={closeNoteEditor}><section className="note-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="note-editor-title" onClick={(event) => event.stopPropagation()}><header><div><h2 id="note-editor-title">{editingNoteId !== null ? "Edit note" : "New note"}</h2><p>Write down what you want to remember.</p></div><button className="note-editor-close" aria-label="Close note editor" onClick={closeNoteEditor}>×</button></header><textarea className="note-input" aria-label="Note text" value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} placeholder="Write a quick note…" rows={5} /><div className="note-editor-actions"><button className="ghost-button" onClick={closeNoteEditor}>Cancel</button><button className="primary-button" onClick={saveNote} disabled={!noteDraft.trim()}>{editingNoteId !== null ? "Update note" : <>Save note <span>＋</span></>}</button></div></section></div>}</Content>}
+      {screen === "Notes" && <Content className="notes-page" title="My Notes" subtitle="Jot down what matters." back={() => go("Home")} character="reading"><div className="notes-toolbar"><div><b>My Notes ({notes.length})</b><small>{notes.length ? "Tap a note to open and edit it." : "Your saved notes"}</small></div>{notes.length > 1 && <button className="text-action" onClick={() => setToast("Notes are in their saved order")}>↻ Reset Order</button>}</div>{notes.length > 0 && <div className="notes-list">{notes.map((note) => { const plainText = notePlainText(note.text); const words = plainText.split(/\s+/).filter(Boolean).length; const title = plainText.split(/\n/)[0].slice(0, 42) || "Untitled note"; return <article className={
+ote-card${draggedNoteId === note.id ? " dragging" : ""}`} data-note-id={note.id} key={note.id} role="button" tabIndex={0} onDragOver={(event) => { if (noteDragRef.current) { event.preventDefault(); moveNote(noteDragRef.current.id, note.id); } }} onDrop={(event) => { event.preventDefault(); finishNativeNoteDrag(); }} onClick={() => openNoteEditor(note)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); openNoteEditor(note); } }}><button type="button" draggable className="note-drag-handle" aria-label={`Reorder ${title}`} onClick={(event) => event.stopPropagation()} onDragStart={(event) => { event.dataTransfer.effectAllowed = "move"; noteDragRef.current = { id: note.id, moved: true }; setDraggedNoteId(note.id); }} onDragEnd={finishNativeNoteDrag} onKeyDown={(event) => { event.stopPropagation(); if (event.key === "ArrowUp" && notes.findIndex((item) => item.id === note.id) > 0) moveNote(note.id, notes[notes.findIndex((item) => item.id === note.id) - 1].id); if (event.key === "ArrowDown" && notes.findIndex((item) => item.id === note.id) < notes.length - 1) moveNote(note.id, notes[notes.findIndex((item) => item.id === note.id) + 1].id); }} onPointerDown={(event) => startNoteDrag(event, note.id)} onPointerMove={moveNoteDrag} onPointerUp={endNoteDrag} onPointerCancel={endNoteDrag}>⠿</button><div className="note-card-copy"><b>{title}</b><small>{words} words · {note.date || "Saved note"}</small></div><button aria-label={`More options for ${title}`} aria-haspopup="menu" aria-expanded={noteMenuId === note.id} onClick={(event) => { event.stopPropagation(); setNoteMenuId((id) => id === note.id ? null : note.id); }}>⋮</button>{noteMenuId === note.id && <div className="note-actions-menu" role="menu" onClick={(event) => event.stopPropagation()}><button role="menuitem" onClick={() => openNoteEditor(note)}>Edit note</button><button role="menuitem" className="delete" onClick={() => deleteNote(note)}>Delete note</button></div>}</article>; })}</div>}{!editingNote && <div className="note-create-dock"><p>Start writing your ideas.</p><button className="primary-button" onClick={() => openNoteEditor()}>Create new note <span>＋</span></button></div>}{editingNote && <div className="note-editor-backdrop" role="presentation" onClick={closeNoteEditor}><section className="note-editor-dialog" role="dialog" aria-modal="true" aria-labelledby="note-editor-title" onClick={(event) => event.stopPropagation()}><header><div><h2 id="note-editor-title">{editingNoteId !== null ? "Edit note" : "New note"}</h2><p>Write down what you want to remember.</p></div><button className="note-editor-close" aria-label="Close note editor" onClick={closeNoteEditor}>×</button></header><textarea className="note-input" aria-label="Note text" value={noteDraft} onChange={(event) => setNoteDraft(event.target.value)} placeholder="Write a quick note…" rows={5} /><div className="note-editor-actions"><button className="ghost-button" onClick={closeNoteEditor}>Cancel</button><button className="primary-button" onClick={saveNote} disabled={!noteDraft.trim()}>{editingNoteId !== null ? "Update note" : <>Save note <span>＋</span></>}</button></div></section></div>}</Content>}
 
       {screen === "Study Timer" && <Content className="timer-page" title="Study Timer" subtitle="" back={() => go("Home")}><div className="timer-modes">{["Stopwatch", "Countdown", "Pomodoro"].map((item) => <button className={mode === item ? "selected" : ""} key={item} onClick={() => { setMode(item); setTimerRunning(false); const minutes = item === "Pomodoro" ? focusMinutes : item === "Countdown" ? 10 : 0; setTimerMinutes(minutes); setTimerDurationDraft(String(minutes)); setSeconds(minutes * 60); }}><span>{item === "Stopwatch" ? "◷" : item === "Countdown" ? "⌛" : "◉"}</span>{item}</button>)}</div>{mode !== "Stopwatch" && <div className="timer-duration-setting"><label htmlFor="timer-duration">Duration</label><div className="timer-duration-input"><button type="button" aria-label="Decrease duration by one minute" disabled={timerRunning || timerMinutes <= 1} onClick={() => setTimerDuration(timerMinutes - 1)}>−</button><input id="timer-duration" type="text" inputMode="numeric" pattern="[0-9]*" value={timerDurationDraft} disabled={timerRunning} onChange={(event) => { const value = event.target.value; if (/^\d*$/.test(value)) setTimerDurationDraft(value); }} onBlur={() => { if (!timerDurationDraft) setTimerDurationDraft(String(timerMinutes)); else setTimerDuration(timerDurationDraft); }} /><span>min</span><button type="button" aria-label="Increase duration by one minute" disabled={timerRunning || timerMinutes >= 999} onClick={() => setTimerDuration(timerMinutes + 1)}>+</button></div></div>}<div className="timer-face"><div className="timer-progress" style={{ "--progress-angle": `${timerProgress * 3.6}deg` }}><span className="timer-plant" aria-hidden="true"><svg viewBox="0 0 36 36" fill="none"><circle cx="18" cy="18" r="17" stroke="currentColor" strokeOpacity=".45"/><path d="M18 25v-9m0 4c-5.4 0-8-2.6-8-7 5.4 0 8 2.6 8 7Zm0-2c0-5 2.5-7.5 7.5-7.5 0 5-2.5 7.5-7.5 7.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg></span><span className="timer-caption">{mode === "Pomodoro" ? "Focus Time" : `${mode} session`}</span><strong>{formatTime(seconds)}</strong><small>Do it for your dream &lt;3</small></div></div><div className="timer-actions"><button className="timer-play" aria-label={timerRunning ? "Pause timer" : "Start timer"} onClick={() => setTimerRunning((value) => !value)}>{timerRunning ? "Ⅱ" : "▶"}</button><button className="timer-stop" aria-label="Reset timer" onClick={() => { setTimerRunning(false); setSeconds(mode === "Stopwatch" ? 0 : timerMinutes * 60); }}>■</button></div>{mode === "Pomodoro" && <div className="timer-presets"><h3>Session Presets</h3>{[["Focus Time", focusMinutes * 60, `${focusMinutes} min`, "violet"], ["Short Break", 300, "5 min", "teal"], ["Long Break", 900, "15 min", "blue"]].map(([label, value, duration, tone]) => <button className="timer-preset" key={label} onClick={() => { const minutes = label === "Focus Time" ? focusMinutes : value / 60; setMode("Pomodoro"); setTimerMinutes(minutes); setTimerDurationDraft(String(minutes)); setSeconds(minutes * 60); setTimerRunning(false); }}><span className={`timer-preset-icon ${tone}`}>{label === "Focus Time" ? "♧" : label === "Short Break" ? "◉" : "✦"}</span><b>{label}</b><small>{duration}</small><span className="chevron">›</span></button>)}</div>}</Content>}
 
@@ -2316,14 +2262,14 @@ export default function Page() {
       {screen === "About You" && <Content className="about-you-page" title="A little about you" subtitle="We’ll tailor your UPSC preparation to your goals." back={() => go("Welcome")} character><form className="about-you-form" onSubmit={saveAboutYou}><label className="about-name-field" htmlFor="about-name">Your name<span className="about-input-wrap"><img src={figmaAsset.profile} alt="" /><input id="about-name" value={profileName} onChange={(event) => setProfileName(event.target.value)} placeholder="Enter your name" maxLength={80} required /></span></label><fieldset><legend>How many attempts have you taken?</legend><div className="about-choice-row">{["0", "1", "2", "3+"].map((value) => <button type="button" key={value} className={aboutExamCount === value ? "selected" : ""} onClick={() => setAboutExamCount(value)}>{value}</button>)}</div></fieldset><label className="about-year-field">Target exam year<span className="about-input-wrap"><span aria-hidden="true">▣</span><select value={aboutTargetYear} onChange={(event) => setAboutTargetYear(event.target.value)}><option value="">Select your target year</option>{targetExamYearOptions.map((year) => <option key={year}>{year}</option>)}</select></span></label><div className="about-tip"><span>✦</span><p><b>Made for your preparation</b><small>Your selections help personalize your study recommendations and progress.</small></p></div><button className="primary-button full-button" type="submit">Start My Preparation</button></form></Content>}
       {screen === "Refer & Earn" && <Content className="referral-page" title="Refer & Earn" subtitle="Share the benefits. Earn more study time." back={() => go("My Profile")}><div className="referral-hero"><span className="referral-gift" aria-hidden="true">🎁</span><div className="referral-offers"><article><small>GIVE 20% OFF</small><b>Your friend<br /><em>20% off</em><br />their yearly plan</b></article><article><small>GET REWARDED</small><b>You receive<br /><em>1 month</em><br />per successful referral</b></article></div><p>Your reward applies after your friend subscribes.</p></div><div className="referral-code-card"><div><small>Your referral code</small><b>{referralCode}</b></div><button onClick={copyReferralCode}><span aria-hidden="true">▢</span> Copy</button></div><button className="primary-button full-button referral-share" onClick={shareReferral}><span aria-hidden="true">↗</span> Invite Friends Now</button><section className="referral-steps"><h2>How it works</h2>{[["↗", "Invite your friends", "Share your unique code via WhatsApp or any other platform."], ["♙", "Your friend subscribes", "They get 20% off on a yearly plan if eligible."], ["✦", "You get rewarded", "You receive 1 extra month for every successful referral."]].map(([symbol, title, body]) => <div key={title}><span>{symbol}</span><p><b>{title}</b><br />{body}</p></div>)}</section><div className="referral-results"><div><span>✧</span><small>Successful Referrals</small><b>0</b></div><i /><div><span>♛</span><small>Months Earned</small><b>0</b></div></div></Content>}
       {screen === "Account Settings" && <Content className="account-settings-page" title="Account Settings" subtitle="Your information and security" back={() => go("My Profile")} character><form onSubmit={saveAccountSettings}><h2 className="account-section-label">PERSONAL INFORMATION</h2><div className="account-info-card"><label><span>♙</span><small>Name<input disabled={!accountEditing} value={profileName} onChange={(event) => setProfileName(event.target.value)} /></small><button type="button" aria-label="Edit name" onClick={() => setAccountEditing(true)}>✎</button></label><label><span>✉</span><small>Email<input disabled={!accountEditing} type="email" value={accountEmail} onChange={(event) => setAccountEmail(event.target.value)} placeholder={user?.phone && !user?.email ? "Add an email address" : ""} /></small><button type="button" aria-label="Edit email" onClick={() => setAccountEditing(true)}>✎</button></label><label><span>♧</span><small>Phone<input disabled={!accountEditing} type="tel" value={accountPhone} onChange={(event) => setAccountPhone(event.target.value)} placeholder="Add a phone number" /></small><button type="button" aria-label="Edit phone number" onClick={() => setAccountEditing(true)}>✎</button></label><label><span>▣</span><small>Target exam year<select disabled={!accountEditing} value={targetExamYearOptions.includes(aboutTargetYear || user?.user_metadata?.target_year) ? (aboutTargetYear || user?.user_metadata?.target_year) : ""} onChange={(event) => setAboutTargetYear(event.target.value)}><option value="">Select target year</option>{targetExamYearOptions.map((year) => <option key={year}>{year}</option>)}</select></small><button type="button" aria-label="Edit target year" onClick={() => setAccountEditing(true)}>✎</button></label></div>{accountEditing && <button className="primary-button full-button" type="submit">Save changes</button>}</form><h2 className="account-section-label">ACCOUNT ACTIONS</h2><div className="account-action-card"><button onClick={signOutApp}><span>⇥</span><b>Sign out</b><i>›</i></button><button onClick={() => setToast("Privacy and security settings will be available here.")}><span>♢</span><b>Privacy and security</b><i>›</i></button></div><h2 className="account-section-label danger-label">DANGER ZONE</h2><button className="delete-account-card" onClick={() => setToast("Contact support to request account deletion.")}><span>♜</span><span><b>Delete account</b><small>Permanently remove your account and data</small></span><i>›</i></button></Content>}
-      {screen === "My Profile" && <Content className="profile-page" title="My Profile" subtitle="Manage Profile" back={() => go("Home")}><div className="profile-card">{avatarUrl ? <img className="profile-photo" src={avatarUrl} alt={`${displayName || "Your"} profile photo`} /> : <span className="profile-photo profile-photo-placeholder" aria-hidden="true"><img src={figmaAsset.profile} alt="" /></span>}<h2>{displayName || "Enter your name"}</h2><p>{user?.email || user?.phone || "Email not added"}</p>{user?.phone && !user?.email && <button type="button" className="profile-email-action" onClick={() => { setAccountEmail(""); setAccountPhone(user.phone); setAccountEditing(true); go("Account Settings"); }}>Add email address</button>}<small className="member-since">{user?.created_at ? `Member since ${new Date(user.created_at).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}` : ""}</small>{user ? <><button type="button" className="outline-button avatar-upload-button" onClick={() => avatarInputRef.current?.click()} disabled={avatarBusy}>{avatarBusy ? "Uploading photo…" : "Change profile photo"}</button><input ref={avatarInputRef} className="avatar-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={uploadAvatar} disabled={avatarBusy} aria-label="Choose a profile photo" /><button className="outline-button" onClick={() => setEditingProfile((value) => !value)}>{editingProfile ? "Cancel" : "Edit profile"}</button></> : <button className="outline-button" onClick={() => go("Welcome")}>Sign in to change photo</button>}{editingProfile && <form className="auth-form" onSubmit={saveProfile}><label htmlFor="profile-name">Full name</label><input id="profile-name" value={profileName} onChange={(event) => setProfileName(event.target.value)} maxLength={80} required /><button className="primary-button full-button" type="submit">Save profile <span>→</span></button></form>}</div><div className="profile-row"><span>✉</span><div><small>{user?.email ? "EMAIL" : user?.phone ? "PHONE" : "CONTACT"}</small><b>{user?.email || user?.phone || (user ? "Email not added" : "Not signed in")}</b></div>{user && <span>✓</span>}</div><div className="profile-row"><span>◷</span><div><small>MEMBERSHIP</small><b>{membershipStatus.state === "loading" ? "Checking membership…" : activeMembership ? `${activeMembership.plan?.name || "Membership"} · Active` : membershipStatus.state === "unavailable" ? "Status unavailable" : "Free account"}</b>{activeMembership?.ends_at && <small>Ends {new Date(activeMembership.ends_at).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}</small>}</div><button className="text-action" onClick={() => go("Subscription")}>View plans</button></div><div className="section-heading"><h3>Account Settings</h3></div>{[["♙", "Account Settings", "Manage your personal information"], ["♧", "Refer & Earn", "Invite your friends and earn rewards"], ["▣", "Terms & Policy", "Read our terms and privacy policy"], ["?", "Help & Support", "Get help and contact support"]].map(([glyph, item, subtitle]) => <button className="choice-row" key={item} onClick={() => item === "Account Settings" || item === "Refer & Earn" ? go(item) : setToast(`${item} will be available here.`)}><span className="profile-setting-icon">{glyph}</span><span><b>{item}</b><small>{subtitle}</small></span><span className="chevron">›</span></button>)}{user ? <button className="quiet-link" onClick={signOutApp}>Sign out</button> : <button className="quiet-link" onClick={() => go("Welcome")}>Sign in or create account</button>}</Content>}
+      {screen === "My Profile" && <Content className="profile-page" title="My Profile" subtitle="Manage Profile" back={() => go("Home")}><div className="profile-card">{avatarUrl ? <img className="profile-photo" src={avatarUrl} alt={`${displayName || "Your"} profile photo`} /> : <span className="profile-photo profile-photo-placeholder" aria-hidden="true"><img src={figmaAsset.profile} alt="" /></span>}<h2>{displayName || "Enter your name"}</h2><p>{user?.email || user?.phone || "Email not added"}</p>{user?.phone && !user?.email && <button type="button" className="profile-email-action" onClick={() => { setAccountEmail(""); setAccountPhone(user.phone); setAccountEditing(true); go("Account Settings"); }}>Add email address</button>}<small className="member-since">{user?.created_at ? `Member since ${new Date(user.created_at).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}` : ""}</small>{user ? <><button type="button" className="outline-button avatar-upload-button" onClick={() => avatarInputRef.current?.click()} disabled={avatarBusy}>{avatarBusy ? "Uploading photo…" : "Change profile photo"}</button><input ref={avatarInputRef} className="avatar-file-input" type="file" accept="image/jpeg,image/png,image/webp,image/gif" onChange={uploadAvatar} disabled={avatarBusy} aria-label="Choose a profile photo" /><button className="outline-button" onClick={() => setEditingProfile((value) => !value)}>{editingProfile ? "Cancel" : "Edit profile"}</button></> : <button className="outline-button" onClick={() => go("Welcome")}>Sign in to change photo</button>}{editingProfile && <form className="auth-form" onSubmit={saveProfile}><label htmlFor="profile-name">Full name</label><input id="profile-name" value={profileName} onChange={(event) => setProfileName(event.target.value)} maxLength={80} required /><button className="primary-button full-button" type="submit">Save profile <span>→</span></button></form>}</div><div className="profile-row"><span>✉</span><div><small>{user?.email ? "EMAIL" : user?.phone ? "PHONE" : "CONTACT"}</small><b>{user?.email || user?.phone || (user ? "Email not added" : "Not signed in")}</b></div>{user && <span>✓</span>}</div><div className="profile-row"><span>◷</span><div><small>MEMBERSHIP</small><b>{membershipAccess.eligible ? `${membershipAccess.plan?.name || "Premium"} membership · Active` : membershipAccess.status === "loading" ? "Checking membership…" : membershipAccess.status === "expired" ? "Membership expired" : membershipAccess.status === "cancelled" ? "Membership cancelled" : membershipAccess.status === "unavailable" ? "Status unavailable" : "Free account"}</b></div><button className="text-action" onClick={() => go("Subscription")}>View membership</button></div><div className="section-heading"><h3>Account Settings</h3></div>{[["♙", "Account Settings", "Manage your personal information"], ["♧", "Refer & Earn", "Invite your friends and earn rewards"], ["▣", "Terms & Policy", "Read our terms and privacy policy"], ["?", "Help & Support", "Get help and contact support"]].map(([glyph, item, subtitle]) => <button className="choice-row" key={item} onClick={() => item === "Account Settings" || item === "Refer & Earn" ? go(item) : setToast(`${item} will be available here.`)}><span className="profile-setting-icon">{glyph}</span><span><b>{item}</b><small>{subtitle}</small></span><span className="chevron">›</span></button>)}{user ? <button className="quiet-link" onClick={signOutApp}>Sign out</button> : <button className="quiet-link" onClick={() => go("Welcome")}>Sign in or create account</button>}</Content>}
 
       {screen === "Auth" && <Content title={authMode === "signup" ? "Create your account" : "Welcome to PYQ Cloud"} subtitle={authMode === "signup" ? "Sign up to save your progress and study data." : "Sign in to keep your learning in sync."} back={() => go("Welcome")}><div className="auth-card"><div className="auth-symbol">☁</div><h2>{authMode === "signup" ? "Start your preparation." : "Make every session count."}</h2><p>{authMode === "signup" ? "Create an account to keep your learning in sync." : "Save your progress and pick up wherever you left off."}</p>{authError && <p className="auth-feedback error" role="alert">{authError}</p>}{authNotice && <p className="auth-feedback" role="status">{authNotice}</p>}<form className="auth-form" onSubmit={submitAuth}><label htmlFor="email">Email address</label><input id="email" name="email" type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="you@example.com" required /><label htmlFor="password">Password</label><input id="password" name="password" type="password" autoComplete={authMode === "signup" ? "new-password" : "current-password"} minLength="8" placeholder="At least 8 characters" required />{authMode === "signup" && <><label htmlFor="confirm-password">Confirm password</label><input id="confirm-password" name="confirmPassword" type="password" autoComplete="new-password" minLength="8" placeholder="Enter your password again" required /></>}<button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Please wait…" : authMode === "signup" ? "Create account" : "Sign in"} <span>→</span></button></form>{authMode === "signin" && <button className="auth-inline-link" onClick={() => { setAuthError(""); setAuthNotice(""); go("Reset Password"); }}>Forgot password?</button>}<button className="quiet-link" onClick={() => { setAuthMode((value) => value === "signup" ? "signin" : "signup"); setAuthError(""); setAuthNotice(""); }}>{authMode === "signup" ? "Already have an account? Sign in" : "New here? Create an account"}</button><small className="auth-note">Sign-in is secured by Firebase. Your study data syncs with Supabase.</small></div></Content>}
       {screen === "Auth Confirmation" && <Content title="Check your email" subtitle="One quick step to activate your account." back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">✉</div><h2>Confirm your email</h2><p className="auth-feedback" role="status">{authNotice || `We sent a confirmation link to ${authEmail}. Open it to activate your account, then come back here.`}</p>{authError && <p className="auth-feedback error" role="alert">{authError}</p>}<button className="primary-button full-button" onClick={confirmFirebaseEmail} disabled={authBusy}>{authBusy ? "Checking…" : "I’ve verified my email"} <span>→</span></button><button className="quiet-link" onClick={resendSignupConfirmation} disabled={authBusy}>{authBusy ? "Sending…" : "Resend confirmation email"}</button><button className="quiet-link" onClick={async () => { cacheWriteAllowedRef.current = false; if (getFirebaseAuth().currentUser) await firebaseSignOut(getFirebaseAuth()); await clearAppSnapshot(); setAuthMode("signin"); setAuthError(""); setAuthNotice(""); go("Auth"); }}>Use a different account</button></div></Content>}
       {screen === "Reset Password" && <Content title="Reset your password" subtitle={user ? "Choose a new password for your account." : "Enter your account email and we’ll send a secure reset link."} back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">☁</div><h2>{user ? "Choose a new password." : "Get back into your account."}</h2>{authError && <p className="auth-feedback error" role="alert">{authError}</p>}{user ? <form className="auth-form" onSubmit={updatePassword}><label htmlFor="new-password">New password</label><input id="new-password" name="newPassword" type="password" autoComplete="new-password" minLength="8" placeholder="At least 8 characters" required /><label htmlFor="confirm-new-password">Confirm new password</label><input id="confirm-new-password" name="confirmPassword" type="password" autoComplete="new-password" minLength="8" placeholder="Enter it again" required /><button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Updating…" : "Update password"} <span>→</span></button></form> : <form className="auth-form" onSubmit={sendPasswordReset}><label htmlFor="reset-email">Email address</label><input id="reset-email" type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="you@example.com" required /><button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Sending…" : "Send reset link"} <span>→</span></button></form>}</div></Content>}
       {screen === "Reset Email Sent" && <Content title="Check your email" subtitle="Use the secure link to set a new password." back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">✉</div><h2>Reset link sent</h2><p className="auth-feedback" role="status">{authNotice}</p><button className="primary-button full-button" onClick={() => go("Auth")}>Back to sign in <span>→</span></button><button className="quiet-link" onClick={() => go("Reset Password")}>Try another email</button></div></Content>}
 
-      {screen === "Subscription" && <Content className="membership-page" title="Manage Membership" subtitle="" back={() => go("My Profile")}><div className="membership-active"><span aria-hidden="true">♛</span><div><small>You’re on</small><b>{membershipStatus.state === "loading" ? "Checking membership…" : membershipStatus.state === "unavailable" ? "Status unavailable" : activeMembership ? `${activeMembership.plan?.name || "Active Membership"} Plan` : "Free Plan"}</b>{activeMembership?.ends_at && <small>Your membership ends on {new Date(activeMembership.ends_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}</small>}</div>{activeMembership && <i>Premium</i>}</div><h2 className="membership-section-label">Choose a Plan</h2><div className="membership-options">{membershipPlans.length ? membershipPlans.map((plan) => <button type="button" key={plan.id} className={`membership-option ${membershipChoice === plan.name ? "selected" : ""}`} aria-pressed={membershipChoice === plan.name} onClick={() => setMembershipChoice(plan.name)}><span className="membership-radio" /><span className="membership-plan-copy"><b>{plan.name}</b><small>{plan.description || "Full access to PYQs, notes, tests and explanations."}</small></span><strong>₹{(plan.amount_paise / 100).toLocaleString("en-IN")}<small>{plan.period === "monthly" ? "per month" : plan.period === "quarterly" ? "for 3 months" : "for 12 months"}</small></strong></button>) : <p className="subject-performance-empty">Membership plans will appear after the admin publishes them.</p>}</div><button className="primary-button full-button" type="button" onClick={startMembershipCheckout} disabled={!membershipPlans.length || membershipBusy}>{membershipBusy ? "Starting checkout…" : "Subscribe with Razorpay"}</button><section className="payment-history"><div><h2>Payment History</h2><button type="button" onClick={refreshMembershipData}>Refresh</button></div>{membershipHistory.length ? membershipHistory.map((payment) => <div className="payment-history-row" key={payment.id}><span><b>{payment.plan?.name || payment.plan_key || "Membership"}</b><small>{payment.paid_at ? new Date(payment.paid_at).toLocaleDateString("en-IN") : new Date(payment.created_at).toLocaleDateString("en-IN")} · {payment.razorpay_payment_id || "Payment pending"}</small></span><strong>₹{(payment.amount_paise / 100).toLocaleString("en-IN")}<small>{["captured", "success", "paid"].includes(String(payment.status).toLowerCase()) ? "Success" : String(payment.status).toLowerCase() === "failed" ? "Failed" : "Pending"}</small></strong></div>) : <p>{user ? "No payments yet" : "Sign in to view payment history."}</p>}</section><button className="membership-support" onClick={() => setToast("Subscription support contact will be available when the client provides the support number.")}><span aria-hidden="true">◉</span><span><b>Need help with your subscription?</b><small>Contact us on WhatsApp</small></span><i>›</i></button></Content>}
+      {screen === "Subscription" && <Content className="membership-page" title="Manage Membership" subtitle="" back={() => go("My Profile")}><div className="membership-active"><span aria-hidden="true">♛</span><div><small>You’re on</small><b>{activeMembership?.plan?.name ? `${activeMembership.plan.name} Plan` : membershipAccess.status === "expired" ? "Membership Expired" : membershipAccess.status === "cancelled" || membershipAccess.status === "canceled" ? "Membership Cancelled" : membershipAccess.status === "unpaid" ? "Payment Required" : membershipAccess.status === "pending" ? "Membership Pending" : "Free Plan"}</b>{activeMembership?.ends_at && <small>Your membership ends on {new Date(activeMembership.ends_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}</small>}</div>{membershipAccess.eligible && <i>Premium</i>}</div><h2 className="membership-section-label">Choose a Plan</h2><div className="membership-options">{membershipPlans.length ? membershipPlans.map((plan) => <button type="button" key={plan.id} className={`membership-option ${membershipChoice === plan.name ? "selected" : ""}`} aria-pressed={membershipChoice === plan.name} onClick={() => setMembershipChoice(plan.name)}><span className="membership-radio" /><span className="membership-plan-copy"><b>{plan.name}</b><small>{plan.description || "Full access to PYQs, notes, tests and explanations."}</small></span><strong>₹{(plan.amount_paise / 100).toLocaleString("en-IN")}<small>{plan.period === "monthly" ? "per month" : plan.period === "quarterly" ? "for 3 months" : "for 12 months"}</small></strong></button>) : <p className="subject-performance-empty">Membership plans will appear after the admin publishes them.</p>}</div><button className="primary-button full-button" type="button" onClick={startMembershipCheckout} disabled={!membershipPlans.length || membershipBusy}>{membershipBusy ? "Starting checkout…" : "Subscribe with Razorpay"}</button><section className="payment-history"><div><h2>Payment History</h2><button type="button" onClick={refreshMembershipNow}>Refresh</button></div>{membershipHistory.length ? membershipHistory.map((payment) => <div className="payment-history-row" key={payment.id}><span><b>{payment.plan?.name || payment.plan_key || "Membership"}</b><small>{payment.paid_at ? new Date(payment.paid_at).toLocaleDateString("en-IN") : new Date(payment.created_at).toLocaleDateString("en-IN")} · {payment.razorpay_payment_id || "Payment pending"}</small></span><strong>₹{(payment.amount_paise / 100).toLocaleString("en-IN")}<small>{["captured", "success", "paid"].includes(String(payment.status).toLowerCase()) ? "Success" : String(payment.status).toLowerCase() === "failed" ? "Failed" : "Pending"}</small></strong></div>) : <p>{user ? "No payments yet" : "Sign in to view payment history."}</p>}</section><button className="membership-support" onClick={() => setToast("Subscription support contact will be available when the client provides the support number.")}><span aria-hidden="true">◉</span><span><b>Need help with your subscription?</b><small>Contact us on WhatsApp</small></span><i>›</i></button></Content>}
 
       {screen === "Admin" && user?.role === "admin" && <Content title="Admin overview" subtitle="Manage the PYQ Cloud experience" back={() => go("Home")}><Empty icon="⚙" title="Open the admin workspace" text="Question management is available in the secure web admin panel." /><button className="primary-button full-button" onClick={() => window.location.assign("/admin")}>Open admin panel <span>→</span></button></Content>}
 
