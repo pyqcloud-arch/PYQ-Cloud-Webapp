@@ -1,5 +1,6 @@
 import { authorizeAppUser } from "../../../../lib/supabase/user-server";
 import { adminResponse } from "../../../../lib/supabase/admin-server";
+import { resolveActivePaidMembership } from "../../../../lib/membership/resolve";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,16 +37,12 @@ export async function GET(request) {
     plansById = Object.fromEntries((plans || []).map((plan) => [plan.id, plan]));
   }
   const membershipWithPlan = (memberships || []).map((membership) => ({ ...membership, plan: plansById[membership.plan_id] || null }));
-  const now = Date.now();
-  const hasPaidMembershipPayment = (item) => (payments || []).some((payment) => payment.plan_id === item.plan_id
-    && String(payment.status).toLowerCase() === "paid"
-    && (!item.starts_at || !payment.paid_at || Date.parse(payment.paid_at) >= Date.parse(item.starts_at)));
-  const membership = membershipWithPlan.find((item) => String(item.status).toLowerCase() === "active"
-    && (!item.starts_at || Date.parse(item.starts_at) <= now)
-    && (!item.ends_at || Date.parse(item.ends_at) > now)
-    && item.plan_id && hasPaidMembershipPayment(item)) || null;
+  const membership = resolveActivePaidMembership(memberships || [], payments || [], Object.values(plansById));
   const latestMembership = membershipWithPlan[0] || null;
-  const displayedMembership = membership || (latestMembership && String(latestMembership.status).toLowerCase() === "active" && !hasPaidMembershipPayment(latestMembership)
+  const hasSuccessfulPaymentForLatest = (payments || []).some((payment) => payment.plan_id === latestMembership?.plan_id
+    && ["paid", "captured", "success"].includes(String(payment.status).toLowerCase())
+    && (!latestMembership?.starts_at || !payment.paid_at || Date.parse(payment.paid_at) >= Date.parse(latestMembership.starts_at)));
+  const displayedMembership = membership || (latestMembership && String(latestMembership.status).toLowerCase() === "active" && !hasSuccessfulPaymentForLatest
     ? { ...latestMembership, status: "unpaid" }
     : latestMembership);
   return adminResponse({
