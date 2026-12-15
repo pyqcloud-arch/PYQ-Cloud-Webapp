@@ -1,6 +1,7 @@
 "use client";
 
 import { createElement, Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { createClient } from "../lib/supabase/client";
 import { Lottie } from "lottie-react";
 import {
@@ -812,14 +813,27 @@ export default function Page() {
       setBookmarks([]); setNotes([]); setMistakes([]); setHabits([]); setHabitLogs([]); setTestHistory([]); setAttemptHistory([]); setAnalytics(summarizeAttempts([]));
       return;
     }
-    const [{ data: saved }, { data: savedNotes }, { data: attempts }, { data: habitRows }, { data: habitLogs }] = await Promise.all([
-      supabase.from("bookmarks").select("question_id, created_at, questions(prompt, subject)").eq("user_id", activeUser.id).order("created_at", { ascending: false }),
+    const bookmarkLoad = (async () => {
+      try {
+        let accessToken;
+        if (usesFirebaseAuth()) accessToken = await getFirebaseAuth().currentUser?.getIdToken();
+        else accessToken = (await supabase.auth.getSession()).data.session?.access_token;
+        if (!accessToken) throw new Error("Your sign-in session is unavailable.");
+        const response = await fetch("/api/bookmarks", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
+        const result = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(result.error || "Could not load bookmarks.");
+        setBookmarks((result.bookmarks || []).map((item) => item.questions?.prompt).filter(Boolean));
+      } catch (error) {
+        console.error("Could not load bookmarks", error);
+      }
+    })();
+    const [{ data: savedNotes }, { data: attempts }, { data: habitRows }, { data: habitLogs }] = await Promise.all([
       supabase.from("notes").select("id, content, created_at").eq("user_id", activeUser.id).order("created_at", { ascending: false }),
       supabase.from("question_attempts").select("question_id, is_correct, attempted_at, questions(prompt, subject)").eq("user_id", activeUser.id),
       supabase.from("habits").select("id, name, target_amount, unit").eq("user_id", activeUser.id).eq("active", true).order("created_at"),
       supabase.from("habit_logs").select("habit_id, completed").eq("user_id", activeUser.id).eq("log_date", habitDateKey),
     ]);
-    if (saved) setBookmarks(saved.map((item) => item.questions?.prompt).filter(Boolean));
+    await bookmarkLoad;
     if (habitRows) { const done = new Set((habitLogs ?? []).filter((item) => item.completed).map((item) => item.habit_id)); setHabits(habitRows.map((item) => ({ ...item, done: done.has(item.id) }))); }
     if (habitLogs) setHabitLogs(habitLogs);
     if (savedNotes) {
@@ -1689,11 +1703,30 @@ export default function Page() {
     if (!user) return setToast("Sign in to save bookmarks.");
     const saved = bookmarks.includes(question.prompt);
     if (!question.id) return setToast("This question is not available in the Supabase question bank.");
-    const result = saved
-      ? await supabase.from("bookmarks").delete().eq("user_id", user.id).eq("question_id", question.id)
-      : await supabase.from("bookmarks").insert({ user_id: user.id, question_id: question.id });
-    if (result.error) return setToast("Bookmark sync failed");
-    setBookmarks((value) => saved ? value.filter((item) => item !== question.prompt) : [question.prompt, ...value]);
+    try {
+      let accessToken;
+      if (usesFirebaseAuth()) accessToken = await getFirebaseAuth().currentUser?.getIdToken();
+      else {
+        const { data, error } = await supabase.auth.getSession();
+        if (error) throw error;
+        accessToken = data.session?.access_token;
+      }
+      if (!accessToken) throw new Error("Your sign-in session expired. Sign in and try again.");
+      const response = await fetch("/api/bookmarks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
+        cache: "no-store",
+        body: JSON.stringify({ questionId: question.id, saved: !saved }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Bookmark sync failed. Please try again.");
+      setBookmarks((value) => result.saved
+        ? value.includes(question.prompt) ? value : [question.prompt, ...value]
+        : value.filter((item) => item !== question.prompt));
+    } catch (error) {
+      console.error("Could not sync bookmark", error);
+      setToast(error.message || "Bookmark sync failed. Please try again.");
+    }
   };
   const reportQuestion = async (reportedQuestion) => {
     if (!user) { setToast("Sign in to report a question."); return false; }
@@ -2379,6 +2412,7 @@ function Content({ title, subtitle, back, children, mascot = false, character = 
 }
 function PracticeQuestionScreen({ question, questionIndex, questionCount, subject, testInProgress, seconds, formatTime, practiceElapsedSeconds, bookmarks, selected, displaySelected, answerChecked, eliminated, toggleBookmark, chooseAnswer, eliminateOption, checkAnswer, nextQuestion, previousQuestion, openQuestionPalette, copyQuestion, reportQuestion, testReviewFlags, toggleReviewFlag, setToast, setTimerRunning, setTestInProgress, go, requestEndPractice }) {
   const [showQuestionMenu, setShowQuestionMenu] = useState(false);
+  const [questionMenuPosition, setQuestionMenuPosition] = useState(null);
   const [reporting, setReporting] = useState(false);
   const topic = question.topic || question.tag || "General";
   const current = Math.min(questionIndex + 1, questionCount);
@@ -2390,8 +2424,24 @@ function PracticeQuestionScreen({ question, questionIndex, questionCount, subjec
     <span className="practice-clock"><img className="practice-clock-icon" src={figmaAsset.timer} alt="" />{formatTime(testInProgress ? seconds : practiceElapsedSeconds)}</span>
   </div>;
   return <Content className={`practice-page${testInProgress ? " test-practice-page" : ""}`} title={testInProgress ? "Test Mode" : "Practice"} subtitle="" headingActions={headingActions} back={requestEndPractice}>
-    <button className={`practice-overflow${testInProgress ? " test-mode-options" : ""}`} aria-label={testInProgress ? "Question palette" : "Question options"} aria-expanded={showQuestionMenu} onClick={() => setShowQuestionMenu((visible) => !visible)}>{testInProgress ? <img src="/figma-assets/test-question-grid.png" alt="" /> : <span className="practice-overflow-dots" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></span>}</button>
-    {showQuestionMenu && <div className="practice-question-menu"><button disabled={reporting} onClick={async () => { if (reporting) return; setReporting(true); const ok = await reportQuestion(question); setReporting(false); if (ok) setShowQuestionMenu(false); }}>{reporting ? "Sending report…" : "Report question"}</button>{testInProgress && <button onClick={() => { openQuestionPalette(); setShowQuestionMenu(false); }}>Question palette</button>}</div>}
+    <button className={`practice-overflow${testInProgress ? " test-mode-options" : ""}`} aria-label={testInProgress ? "Question palette" : "Question options"} aria-expanded={showQuestionMenu} onClick={(event) => {
+      if (showQuestionMenu) { setShowQuestionMenu(false); return; }
+      const bounds = event.currentTarget.getBoundingClientRect();
+      setQuestionMenuPosition({
+        top: Math.max(8, Math.min(bounds.bottom + 8, window.innerHeight - 110)),
+        right: Math.max(12, window.innerWidth - bounds.right),
+      });
+      setShowQuestionMenu(true);
+    }}>{testInProgress ? <img src="/figma-assets/test-question-grid.png" alt="" /> : <span className="practice-overflow-dots" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="12" cy="19" r="2" /></svg></span>}</button>
+    {showQuestionMenu && typeof document !== "undefined" && createPortal(
+      <div className="practice-question-menu" style={questionMenuPosition || undefined}>
+        <button disabled={reporting} onClick={async () => { if (reporting) return; setReporting(true); const ok = await reportQuestion(question); setReporting(false); if (ok) setShowQuestionMenu(false); }}>
+          {reporting ? "Sending report…" : "Report question"}
+        </button>
+        {testInProgress && <button onClick={() => { openQuestionPalette(); setShowQuestionMenu(false); }}>Question palette</button>}
+      </div>,
+      document.body,
+    )}
     <div className="practice-progress-block">
       <div className="practice-progress-row"><div className="practice-progress-track"><span style={{ width: `${progress}%` }} /></div><strong>{current}/{questionCount}</strong></div>
       <div className="practice-meta-row"><span>Year: {question.year || "—"}</span><i /><span>Subject: {question.subject || subject}</span><i /><span>Topic: {topic}</span></div>
