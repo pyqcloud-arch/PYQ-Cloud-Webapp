@@ -605,14 +605,40 @@ export default function Page() {
     const requestedUserId = user.id;
     const pending = (async () => {
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 12000);
+    let rejectOnTimeout;
+    const timedOut = new Promise((_, reject) => { rejectOnTimeout = reject; });
+    const timeout = window.setTimeout(() => {
+      controller.abort();
+      rejectOnTimeout(new Error("Membership check timed out. Please refresh to try again."));
+    }, 12000);
+    const withinDeadline = (operation) => Promise.race([operation, timedOut]);
+    const getAccessToken = async (forceRefresh = false) => {
+      if (user.authProvider === "firebase") {
+        return getFirebaseAuth().currentUser?.getIdToken(forceRefresh);
+      }
+      let result = forceRefresh
+        ? await supabase.auth.refreshSession()
+        : await supabase.auth.getSession();
+      if (result.error && !forceRefresh) result = await supabase.auth.refreshSession();
+      if (result.error) throw result.error;
+      let session = result.data.session;
+      if (!forceRefresh && session?.expires_at && session.expires_at * 1000 <= Date.now() + 30_000) {
+        const refreshed = await supabase.auth.refreshSession();
+        if (refreshed.error) throw refreshed.error;
+        session = refreshed.data.session;
+      }
+      return session?.access_token;
+    };
     try {
-      let accessToken;
-      if (user.authProvider === "firebase") accessToken = await getFirebaseAuth().currentUser?.getIdToken();
-      else accessToken = (await supabase.auth.getSession()).data.session?.access_token;
+      let accessToken = await withinDeadline(getAccessToken());
+      if (!accessToken) accessToken = await withinDeadline(getAccessToken(true));
       if (!accessToken) throw new Error("Sign in again to check your membership.");
-      const response = await fetch("/api/payments/history", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal: controller.signal });
-      const result = await response.json();
+      let response = await withinDeadline(fetch("/api/payments/history", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal: controller.signal }));
+      if (response.status === 401) {
+        accessToken = await withinDeadline(getAccessToken(true));
+        if (accessToken) response = await withinDeadline(fetch("/api/payments/history", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal: controller.signal }));
+      }
+      const result = await withinDeadline(response.json());
       if (!response.ok) throw new Error(result.error || "Could not load membership and payment history.");
       if (userRef.current?.id !== requestedUserId) return null;
       const membership = result.membership || null;
