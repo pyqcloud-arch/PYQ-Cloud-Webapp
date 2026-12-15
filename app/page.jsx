@@ -20,6 +20,7 @@ import {
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { createGoogleProvider, getFirebaseApp, getFirebaseAuth } from "../lib/firebase/client";
 import { getMembershipAccess } from "../lib/membership/access";
+import { membershipCacheExpiry } from "../lib/membership/client-cache";
 
 const explanationTags = new Set([
   "p", "strong", "b", "em", "i", "ul", "ol", "li", "br",
@@ -659,7 +660,7 @@ export default function Page() {
       setMembershipHistory(result.payments || []);
       setActiveMembership(access.eligible ? membership : null);
       setMembershipAccess({ ...access, plan: membership?.plan || null });
-      membershipCacheRef.current = { userId: requestedUserId, expiresAt: Date.now() + 5 * 60 * 1000, access, membership, promise: null };
+      membershipCacheRef.current = { userId: requestedUserId, expiresAt: membershipCacheExpiry(membership, access), access, membership, promise: null };
       if (access.eligible) {
         fetchAllQuestions().then((rows) => {
           if (userRef.current?.id === requestedUserId) setQuestions(rows);
@@ -692,9 +693,13 @@ export default function Page() {
     if (!user?.id) { void refreshMembershipHistory(); return; }
     const cache = membershipCacheRef.current;
     if (cache.userId !== user.id || !cache.access || cache.expiresAt <= Date.now()) {
-      setMembershipAccess((current) => current.status === "loading" ? current : { eligible: false, status: "loading", plan: null, endsAt: null });
-      setMembershipHistory([]);
-      setActiveMembership(null);
+      // Keep any restored result visible while an expired cache is refreshed.
+      // This avoids a blocking "Checking Membership" state on app reopen.
+      if (cache.userId !== user.id || !cache.access) {
+        setMembershipAccess((current) => current.status === "loading" ? current : { eligible: false, status: "loading", plan: null, endsAt: null });
+        setMembershipHistory([]);
+        setActiveMembership(null);
+      }
       void refreshMembershipHistory().catch(() => {});
     }
   }, [user?.id, refreshMembershipHistory]);
@@ -924,16 +929,20 @@ export default function Page() {
     if (!cached?.snapshot || !identity || cached.identity !== identity) return false;
     const snapshot = cached.snapshot;
     const savedMembership = snapshot.membershipCache;
-    if (savedMembership?.userId === cached.user.id && savedMembership.expiresAt > Date.now() && savedMembership.access) {
+    if (savedMembership?.userId === cached.user.id && savedMembership.access) {
+      const now = Date.now();
+      const cachedMembershipAccess = savedMembership.membership
+        ? getMembershipAccess(savedMembership.membership, now)
+        : savedMembership.access;
       membershipCacheRef.current = {
         userId: savedMembership.userId,
         expiresAt: savedMembership.expiresAt,
-        access: savedMembership.access,
+        access: cachedMembershipAccess,
         membership: savedMembership.membership || null,
         promise: null,
       };
-      setMembershipAccess(savedMembership.access);
-      setActiveMembership(savedMembership.access.eligible ? savedMembership.membership || null : null);
+      setMembershipAccess({ ...cachedMembershipAccess, plan: savedMembership.membership?.plan || cachedMembershipAccess.plan || null });
+      setActiveMembership(cachedMembershipAccess.eligible ? savedMembership.membership || null : null);
       setMembershipHistory(Array.isArray(savedMembership.payments) ? savedMembership.payments : []);
     }
     const restoredScreen = startAtHome
