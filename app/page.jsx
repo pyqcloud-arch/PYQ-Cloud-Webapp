@@ -82,7 +82,7 @@ function RichExplanation({ content }) {
 
 function PracticeQuestionText({ content }) {
   if (typeof content !== "string" || !content.trim()) return null;
-  if (/<\s*\/?\s*[a-z][^>]*>/i.test(content)) return <RichExplanation key={content} content={content} />;
+  if (/<\s*\/?\s*[a-z][^>]*>/i.test(content)) return <RichExplanation content={content} />;
 
   // PYQs often embed numbered assertions in one paragraph. Put each item on
   // its own line when the text contains a real numbered sequence.
@@ -603,19 +603,15 @@ export default function Page() {
     setMembershipAccess((current) => current.status !== "loading" ? current : { eligible: false, status: "loading", plan: null, endsAt: null });
     const requestedUserId = user.id;
     const pending = (async () => {
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 12000);
     try {
       let accessToken;
       if (user.authProvider === "firebase") accessToken = await getFirebaseAuth().currentUser?.getIdToken();
       else accessToken = (await supabase.auth.getSession()).data.session?.access_token;
       if (!accessToken) throw new Error("Sign in again to check your membership.");
-      const controller = new AbortController();
-      const requestTimeout = window.setTimeout(() => controller.abort(), 12_000);
-      let response;
-      let result;
-      try {
-        response = await fetch("/api/payments/history", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal: controller.signal });
-        result = await response.json();
-      } finally { window.clearTimeout(requestTimeout); }
+      const response = await fetch("/api/payments/history", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store", signal: controller.signal });
+      const result = await response.json();
       if (!response.ok) throw new Error(result.error || "Could not load membership and payment history.");
       if (userRef.current?.id !== requestedUserId) return null;
       const membership = result.membership || null;
@@ -631,17 +627,18 @@ export default function Page() {
       }
       return access;
     } catch (error) {
-      console.error("Could not refresh membership data", error);
+      const requestError = error.name === "AbortError" ? new Error("Membership check timed out. Please refresh to try again.") : error;
+      console.error("Could not refresh membership data", requestError);
       if (userRef.current?.id === requestedUserId && !membershipCacheRef.current.access) setMembershipAccess({ eligible: false, status: "unavailable", plan: null, endsAt: null });
-      throw error;
+      throw requestError;
+    } finally {
+      window.clearTimeout(timeout);
+      if (membershipCacheRef.current.userId === requestedUserId) {
+        membershipCacheRef.current = { ...membershipCacheRef.current, promise: null };
+      }
     }
     })();
     membershipCacheRef.current = { ...membershipCacheRef.current, userId: requestedUserId, promise: pending };
-    pending.then(() => {
-      if (membershipCacheRef.current.promise === pending) membershipCacheRef.current = { ...membershipCacheRef.current, promise: null };
-    }, () => {
-      if (membershipCacheRef.current.promise === pending) membershipCacheRef.current = { ...membershipCacheRef.current, promise: null };
-    });
     return pending;
   }, [user?.id, user?.authProvider]);
   const userRef = useRef(user);
@@ -650,7 +647,7 @@ export default function Page() {
   useEffect(() => {
     if (!user?.id) { void refreshMembershipHistory(); return; }
     const cache = membershipCacheRef.current;
-    if (cache.userId !== user.id || !cache.access || cache.expiresAt <= Date.now()) {
+    if (cache.userId !== user.id || !cache.access) {
       setMembershipAccess((current) => current.status === "loading" ? current : { eligible: false, status: "loading", plan: null, endsAt: null });
       setMembershipHistory([]);
       setActiveMembership(null);
@@ -810,35 +807,19 @@ export default function Page() {
   });
   if (mistakeSort === "Oldest") filteredMistakeItems.reverse();
 
-  const loadBookmarks = async (activeUser) => {
-    if (activeUser?.authProvider === "firebase") {
-      const accessToken = await getFirebaseAuth().currentUser?.getIdToken();
-      if (!accessToken) throw new Error("Sign in again to load your bookmarks.");
-      const response = await fetch("/api/bookmarks", { headers: { Authorization: `Bearer ${accessToken}` }, cache: "no-store" });
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "Could not load your bookmarks.");
-      return result.bookmarks || [];
-    }
-    const { data, error } = await supabase.from("bookmarks")
-      .select("question_id, created_at, questions(prompt, subject)")
-      .eq("user_id", activeUser.id).order("created_at", { ascending: false });
-    if (error) throw error;
-    return data || [];
-  };
-
   const loadUserData = async (activeUser) => {
     if (!activeUser) {
       setBookmarks([]); setNotes([]); setMistakes([]); setHabits([]); setHabitLogs([]); setTestHistory([]); setAttemptHistory([]); setAnalytics(summarizeAttempts([]));
       return;
     }
-    void loadBookmarks(activeUser).then((saved) => setBookmarks(saved.map((item) => item.questions?.prompt).filter(Boolean)))
-      .catch((error) => console.error("Could not load bookmarks", error));
-    const [{ data: savedNotes }, { data: attempts }, { data: habitRows }, { data: habitLogs }] = await Promise.all([
+    const [{ data: saved }, { data: savedNotes }, { data: attempts }, { data: habitRows }, { data: habitLogs }] = await Promise.all([
+      supabase.from("bookmarks").select("question_id, created_at, questions(prompt, subject)").eq("user_id", activeUser.id).order("created_at", { ascending: false }),
       supabase.from("notes").select("id, content, created_at").eq("user_id", activeUser.id).order("created_at", { ascending: false }),
       supabase.from("question_attempts").select("question_id, is_correct, attempted_at, questions(prompt, subject)").eq("user_id", activeUser.id),
       supabase.from("habits").select("id, name, target_amount, unit").eq("user_id", activeUser.id).eq("active", true).order("created_at"),
       supabase.from("habit_logs").select("habit_id, completed").eq("user_id", activeUser.id).eq("log_date", habitDateKey),
     ]);
+    if (saved) setBookmarks(saved.map((item) => item.questions?.prompt).filter(Boolean));
     if (habitRows) { const done = new Set((habitLogs ?? []).filter((item) => item.completed).map((item) => item.habit_id)); setHabits(habitRows.map((item) => ({ ...item, done: done.has(item.id) }))); }
     if (habitLogs) setHabitLogs(habitLogs);
     if (savedNotes) {
@@ -885,6 +866,19 @@ export default function Page() {
     const identity = userCacheIdentity(cached?.user);
     if (!cached?.snapshot || !identity || cached.identity !== identity) return false;
     const snapshot = cached.snapshot;
+    const savedMembership = snapshot.membershipCache;
+    if (savedMembership?.userId === cached.user.id && savedMembership.expiresAt > Date.now() && savedMembership.access) {
+      membershipCacheRef.current = {
+        userId: savedMembership.userId,
+        expiresAt: savedMembership.expiresAt,
+        access: savedMembership.access,
+        membership: savedMembership.membership || null,
+        promise: null,
+      };
+      setMembershipAccess(savedMembership.access);
+      setActiveMembership(savedMembership.access.eligible ? savedMembership.membership || null : null);
+      setMembershipHistory(Array.isArray(savedMembership.payments) ? savedMembership.payments : []);
+    }
     const restoredScreen = startAtHome
       ? authenticatedLandingScreen(cached.user)
       : typeof snapshot.screen === "string" && !unauthenticatedScreens.has(snapshot.screen) ? snapshot.screen : authenticatedLandingScreen(cached.user);
@@ -986,10 +980,14 @@ export default function Page() {
     const requestedScreen = new URLSearchParams(window.location.search).get("screen");
     const query = new URLSearchParams(window.location.search);
     const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-    // A PWA may keep sessionStorage alive across background/foreground
-    // launches. Start a fresh document at the authenticated landing screen so
-    // a restored in-app stack cannot reopen a stale page.
-    const startInstalledAppAtHome = standalone;
+    const appSessionKey = "pyq-app-open-session-v1";
+    let startInstalledAppAtHome = false;
+    if (standalone) {
+      try {
+        startInstalledAppAtHome = window.sessionStorage.getItem(appSessionKey) !== "active";
+        window.sessionStorage.setItem(appSessionKey, "active");
+      } catch { startInstalledAppAtHome = true; }
+    }
     if (query.get("reset") === "complete") {
       setAuthMode("signin");
       setAuthNotice("Your password was reset. Sign in with your new password.");
@@ -1050,7 +1048,7 @@ export default function Page() {
             setAccountPhone(firebaseProfile.phone);
             setAuthError("");
             loadAvatar(firebaseProfile);
-            if (firebaseProfile.role === "admin" || new URLSearchParams(window.location.search).get("next") === "/admin") {
+            if (new URLSearchParams(window.location.search).get("next") === "/admin") {
               window.location.replace("/admin");
               return;
             }
@@ -1089,7 +1087,7 @@ export default function Page() {
         setProfileName(resolvedSessionUser?.user_metadata?.full_name ?? "");
         setAccountEmail(resolvedSessionUser?.email ?? "");
         setAccountPhone(resolvedSessionUser?.phone ?? "");
-        if (resolvedSessionUser?.role === "admin" || (resolvedSessionUser && new URLSearchParams(window.location.search).get("next") === "/admin")) window.location.replace("/admin");
+        if (resolvedSessionUser && new URLSearchParams(window.location.search).get("next") === "/admin") window.location.replace("/admin");
         else if (resolvedSessionUser) {
           const landingScreen = requestedScreen === "Reset Password" ? "Reset Password" : authenticatedLandingScreen(resolvedSessionUser);
           if (landingScreen === "Account Settings") { setAccountEditing(true); resetNavigation(landingScreen); }
@@ -1117,7 +1115,6 @@ export default function Page() {
           const role = await getSupabaseProfileRole(nextUser.id);
           if (!active) return;
           setUser((current) => current?.id === nextUser.id ? { ...current, role } : current);
-          if (_event === "SIGNED_IN" && role === "admin") window.location.replace("/admin");
         }, 0);
         if (_event === "PASSWORD_RECOVERY") resetNavigation("Reset Password");
         else if (_event === "SIGNED_IN") {
@@ -1168,6 +1165,13 @@ export default function Page() {
       randomQuestionDeck, activeRandomQuestionIds,
       seconds, focusMinutes, timerMinutes, timerDurationDraft, timerRunning, meditationMinutes, meditationSeconds,
       meditationRunning, mode, subject, analytics, homeNote, musicSettings,
+      membershipCache: membershipCacheRef.current.access ? {
+        userId: membershipCacheRef.current.userId,
+        expiresAt: membershipCacheRef.current.expiresAt,
+        access: membershipCacheRef.current.access,
+        membership: membershipCacheRef.current.membership,
+        payments: membershipHistory,
+      } : null,
     };
     const timeout = window.setTimeout(() => {
       void writeAppSnapshot({ identity, user, snapshot });
@@ -1178,9 +1182,10 @@ export default function Page() {
     practiceReturnScreen, reviewQuestionPrompt, practiceFinished, selected, answerChecked, practiceSelections,
     practiceChecks, eliminated, bookmarks, mistakes, mistakeSearch, mistakeSort, mistakeSubjectFilter, notes, habits,
     habitLogs, habitDate, habitHistory, testHistory, testQuestions, testAnswers, testReviewFlags, testInProgress,
-    submittedTest, testReviewIndex, testResultFilter, selectedTopics, topicQuestionCount, bookmarkSearch, bookmarkTopic, bookmarkSort,
+    submittedTest, testReviewIndex, testResultFilter, selectedTopics, topicQuestionCount, bookmarkSearch, bookmarkTopic, bookmarkSort, membershipHistory,
     randomCount, includeAttempted, randomQuestionDeck, activeRandomQuestionIds, seconds, focusMinutes, timerMinutes, timerDurationDraft, timerRunning,
-    meditationMinutes, meditationSeconds, meditationRunning, mode, subject, analytics, homeNote, musicSettings]);
+    meditationMinutes, meditationSeconds, meditationRunning, mode, subject, analytics, homeNote, musicSettings,
+    membershipAccess, activeMembership]);
   useEffect(() => {
     if (!hydrated) return undefined;
     if (!user) {
@@ -1297,10 +1302,6 @@ export default function Page() {
       setScreen(next);
     }
     setDrawer(false); setSelected(null); setAnswerChecked(false); setEliminated([]); if (next === "Practice") setPracticeFinished(false);
-  };
-  const leaveSubscription = () => {
-    if (screenHistoryRef.current.length) window.history.back();
-    else go("Home", { skipCurrentHistory: true });
   };
   useEffect(() => {
     if (!membershipProtectedScreens.has(screen) || membershipAccess.eligible || membershipAccess.status === "loading") return;
@@ -1688,29 +1689,11 @@ export default function Page() {
     if (!user) return setToast("Sign in to save bookmarks.");
     const saved = bookmarks.includes(question.prompt);
     if (!question.id) return setToast("This question is not available in the Supabase question bank.");
-    try {
-      if (user.authProvider === "firebase") {
-        const accessToken = await getFirebaseAuth().currentUser?.getIdToken();
-        if (!accessToken) throw new Error("Sign in again to save bookmarks.");
-        const response = await fetch("/api/bookmarks", {
-          method: saved ? "DELETE" : "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
-          body: JSON.stringify({ questionId: question.id }),
-          cache: "no-store",
-        });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok) throw new Error(result.error || "Bookmark sync failed");
-      } else {
-        const result = saved
-          ? await supabase.from("bookmarks").delete().eq("user_id", user.id).eq("question_id", question.id)
-          : await supabase.from("bookmarks").upsert({ user_id: user.id, question_id: question.id }, { onConflict: "user_id,question_id", ignoreDuplicates: true });
-        if (result.error) throw result.error;
-      }
-      setBookmarks((value) => saved ? value.filter((item) => item !== question.prompt) : [question.prompt, ...value]);
-    } catch (error) {
-      console.error("Bookmark sync failed", error);
-      setToast(error.message || "Bookmark sync failed");
-    }
+    const result = saved
+      ? await supabase.from("bookmarks").delete().eq("user_id", user.id).eq("question_id", question.id)
+      : await supabase.from("bookmarks").insert({ user_id: user.id, question_id: question.id });
+    if (result.error) return setToast("Bookmark sync failed");
+    setBookmarks((value) => saved ? value.filter((item) => item !== question.prompt) : [question.prompt, ...value]);
   };
   const reportQuestion = async (reportedQuestion) => {
     if (!user) { setToast("Sign in to report a question."); return false; }
@@ -2343,7 +2326,7 @@ export default function Page() {
       {screen === "Reset Password" && <Content title="Reset your password" subtitle={user ? "Choose a new password for your account." : "Enter your account email and we’ll send a secure reset link."} back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">☁</div><h2>{user ? "Choose a new password." : "Get back into your account."}</h2>{authError && <p className="auth-feedback error" role="alert">{authError}</p>}{user ? <form className="auth-form" onSubmit={updatePassword}><label htmlFor="new-password">New password</label><input id="new-password" name="newPassword" type="password" autoComplete="new-password" minLength="8" placeholder="At least 8 characters" required /><label htmlFor="confirm-new-password">Confirm new password</label><input id="confirm-new-password" name="confirmPassword" type="password" autoComplete="new-password" minLength="8" placeholder="Enter it again" required /><button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Updating…" : "Update password"} <span>→</span></button></form> : <form className="auth-form" onSubmit={sendPasswordReset}><label htmlFor="reset-email">Email address</label><input id="reset-email" type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} placeholder="you@example.com" required /><button className="primary-button full-button" type="submit" disabled={authBusy}>{authBusy ? "Sending…" : "Send reset link"} <span>→</span></button></form>}</div></Content>}
       {screen === "Reset Email Sent" && <Content title="Check your email" subtitle="Use the secure link to set a new password." back={() => go("Auth")}><div className="auth-card"><div className="auth-symbol">✉</div><h2>Reset link sent</h2><p className="auth-feedback" role="status">{authNotice}</p><button className="primary-button full-button" onClick={() => go("Auth")}>Back to sign in <span>→</span></button><button className="quiet-link" onClick={() => go("Reset Password")}>Try another email</button></div></Content>}
 
-      {screen === "Subscription" && <Content className="membership-page" title="Manage Membership" subtitle="" back={leaveSubscription}><div className="membership-active"><span aria-hidden="true">♛</span><div><small>You’re on</small><b>{activeMembership?.plan?.name ? `${activeMembership.plan.name} Plan` : membershipAccess.status === "expired" ? "Membership Expired" : membershipAccess.status === "cancelled" || membershipAccess.status === "canceled" ? "Membership Cancelled" : membershipAccess.status === "unpaid" ? "Payment Required" : membershipAccess.status === "pending" ? "Membership Pending" : "Free Plan"}</b>{activeMembership?.ends_at && <small>Your membership ends on {new Date(activeMembership.ends_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}</small>}</div>{membershipAccess.eligible && <i>Premium</i>}</div><h2 className="membership-section-label">Choose a Plan</h2><div className="membership-options">{membershipPlans.length ? membershipPlans.map((plan) => <button type="button" key={plan.id} className={`membership-option ${membershipChoice === plan.name ? "selected" : ""}`} aria-pressed={membershipChoice === plan.name} onClick={() => setMembershipChoice(plan.name)}><span className="membership-radio" /><span className="membership-plan-copy"><b>{plan.name}</b><small>{plan.description || "Full access to PYQs, notes, tests and explanations."}</small></span><strong>₹{(plan.amount_paise / 100).toLocaleString("en-IN")}<small>{plan.period === "monthly" ? "per month" : plan.period === "quarterly" ? "for 3 months" : "for 12 months"}</small></strong></button>) : <p className="subject-performance-empty">Membership plans will appear after the admin publishes them.</p>}</div><button className="primary-button full-button" type="button" onClick={startMembershipCheckout} disabled={!membershipPlans.length || membershipBusy}>{membershipBusy ? "Starting checkout…" : "Subscribe with Razorpay"}</button><section className="payment-history"><div><h2>Payment History</h2><button type="button" onClick={refreshMembershipNow}>Refresh</button></div>{membershipHistory.length ? membershipHistory.map((payment) => <div className="payment-history-row" key={payment.id}><span><b>{payment.plan?.name || payment.plan_key || "Membership"}</b><small>{payment.paid_at ? new Date(payment.paid_at).toLocaleDateString("en-IN") : new Date(payment.created_at).toLocaleDateString("en-IN")} · {payment.razorpay_payment_id || "Payment pending"}</small></span><strong>₹{(payment.amount_paise / 100).toLocaleString("en-IN")}<small>{["captured", "success", "paid"].includes(String(payment.status).toLowerCase()) ? "Success" : String(payment.status).toLowerCase() === "failed" ? "Failed" : "Pending"}</small></strong></div>) : <p>{user ? "No payments yet" : "Sign in to view payment history."}</p>}</section><button className="membership-support" onClick={() => setToast("Subscription support contact will be available when the client provides the support number.")}><span aria-hidden="true">◉</span><span><b>Need help with your subscription?</b><small>Contact us on WhatsApp</small></span><i>›</i></button></Content>}
+      {screen === "Subscription" && <Content className="membership-page" title="Manage Membership" subtitle="" back={() => go("My Profile")}><div className="membership-active"><span aria-hidden="true">♛</span><div><small>You’re on</small><b>{activeMembership?.plan?.name ? `${activeMembership.plan.name} Plan` : membershipAccess.status === "expired" ? "Membership Expired" : membershipAccess.status === "cancelled" || membershipAccess.status === "canceled" ? "Membership Cancelled" : membershipAccess.status === "unpaid" ? "Payment Required" : membershipAccess.status === "pending" ? "Membership Pending" : "Free Plan"}</b>{activeMembership?.ends_at && <small>Your membership ends on {new Date(activeMembership.ends_at).toLocaleDateString("en-GB", {day:"numeric",month:"short",year:"numeric"})}</small>}</div>{membershipAccess.eligible && <i>Premium</i>}</div><h2 className="membership-section-label">Choose a Plan</h2><div className="membership-options">{membershipPlans.length ? membershipPlans.map((plan) => <button type="button" key={plan.id} className={`membership-option ${membershipChoice === plan.name ? "selected" : ""}`} aria-pressed={membershipChoice === plan.name} onClick={() => setMembershipChoice(plan.name)}><span className="membership-radio" /><span className="membership-plan-copy"><b>{plan.name}</b><small>{plan.description || "Full access to PYQs, notes, tests and explanations."}</small></span><strong>₹{(plan.amount_paise / 100).toLocaleString("en-IN")}<small>{plan.period === "monthly" ? "per month" : plan.period === "quarterly" ? "for 3 months" : "for 12 months"}</small></strong></button>) : <p className="subject-performance-empty">Membership plans will appear after the admin publishes them.</p>}</div><button className="primary-button full-button" type="button" onClick={startMembershipCheckout} disabled={!membershipPlans.length || membershipBusy}>{membershipBusy ? "Starting checkout…" : "Subscribe with Razorpay"}</button><section className="payment-history"><div><h2>Payment History</h2><button type="button" onClick={refreshMembershipNow}>Refresh</button></div>{membershipHistory.length ? membershipHistory.map((payment) => <div className="payment-history-row" key={payment.id}><span><b>{payment.plan?.name || payment.plan_key || "Membership"}</b><small>{payment.paid_at ? new Date(payment.paid_at).toLocaleDateString("en-IN") : new Date(payment.created_at).toLocaleDateString("en-IN")} · {payment.razorpay_payment_id || "Payment pending"}</small></span><strong>₹{(payment.amount_paise / 100).toLocaleString("en-IN")}<small>{["captured", "success", "paid"].includes(String(payment.status).toLowerCase()) ? "Success" : String(payment.status).toLowerCase() === "failed" ? "Failed" : "Pending"}</small></strong></div>) : <p>{user ? "No payments yet" : "Sign in to view payment history."}</p>}</section><button className="membership-support" onClick={() => setToast("Subscription support contact will be available when the client provides the support number.")}><span aria-hidden="true">◉</span><span><b>Need help with your subscription?</b><small>Contact us on WhatsApp</small></span><i>›</i></button></Content>}
 
       {screen === "Admin" && user?.role === "admin" && <Content title="Admin overview" subtitle="Manage the PYQ Cloud experience" back={() => go("Home")}><Empty icon="⚙" title="Open the admin workspace" text="Question management is available in the secure web admin panel." /><button className="primary-button full-button" onClick={() => window.location.assign("/admin")}>Open admin panel <span>→</span></button></Content>}
 
