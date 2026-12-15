@@ -2250,7 +2250,7 @@ html, body { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", 
 .practice-overflow { position:absolute; z-index:5; top:16px; right:24px; display:grid; place-items:center; width:44px; height:44px; padding:8px; border:0; border-radius:8px; background:var(--surface-raised); }
 .practice-overflow-dots { display:grid; place-items:center; width:24px; height:24px; }
 .practice-overflow-dots svg { display:block; width:20px; height:20px; fill:var(--secondary); }
-.practice-question-menu { position:absolute; z-index:6; top:68px; right:24px; width:168px; padding:5px; border:1px solid var(--border); border-radius:10px; background:var(--surface); box-shadow:0 10px 28px #0008; }
+.practice-question-menu { position:fixed; z-index:1000; width:168px; max-height:calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) - 24px); overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; padding:5px; border:1px solid var(--border); border-radius:10px; background:var(--surface); box-shadow:0 10px 28px #0008; }
 .practice-question-menu button { display:block; width:100%; padding:9px 10px; border:0; border-radius:6px; background:transparent; color:var(--secondary); text-align:left; font-size:var(--font-body-tiny); }
 .practice-progress-block { margin-top:16px; }
 .practice-progress-row { display:flex; align-items:center; gap:18px; min-height:24px; }
@@ -2368,20 +2368,6 @@ html, body { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", 
   .note-editor-backdrop { padding:12px; }
   .note-editor-dialog { width:min(100%,520px); max-height:calc(100dvh - 24px); padding:18px; }
   .note-editor-dialog .note-input { height:min(52dvh,460px); min-height:min(52dvh,360px); max-height:64dvh; }
-}
-
-/* Keep question content and fixed controls usable in iPhone Safari and iOS PWAs. */
-@media (max-width: 600px) {
-  .phone-screen:has(.practice-page) { overflow:hidden; }
-  .practice-page.content-page { flex:1 1 auto; min-width:0; min-height:0; overflow:hidden; padding-inline:clamp(14px,6vw,24px); }
-  .practice-page .content-body { flex:1 1 auto; width:100%; max-width:100%; min-width:0; min-height:0; overflow-x:hidden; overflow-y:auto; overscroll-behavior-y:contain; }
-  .practice-page .practice-question-panel,
-  .practice-page .practice-question-card,
-  .practice-page .practice-question-copy { width:100%; max-width:100%; min-width:0; box-sizing:border-box; }
-  .practice-page .practice-question-copy { overflow-wrap:anywhere; }
-  .practice-page .practice-question-copy img { max-width:100%; height:auto; }
-  .practice-page .practice-question-copy .rich-table-scroll { width:100%; max-width:100%; overflow-x:auto; touch-action:pan-x; }
-  .practice-page .practice-navigation { position:static; flex:none; margin-top:12px; padding:10px 0 calc(8px + env(safe-area-inset-bottom)); background:var(--bg); }
 }
 
 /* Test Results screen follows the supplied Screen 23 reference. */
