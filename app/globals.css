@@ -2370,6 +2370,20 @@ html, body { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", 
   .note-editor-dialog .note-input { height:min(52dvh,460px); min-height:min(52dvh,360px); max-height:64dvh; }
 }
 
+/* Keep question content and fixed controls usable in iPhone Safari and iOS PWAs. */
+@media (max-width: 600px) {
+  .phone-screen:has(.practice-page) { overflow:hidden; }
+  .practice-page.content-page { flex:1 1 auto; min-width:0; min-height:0; overflow:hidden; padding-inline:clamp(14px,6vw,24px); }
+  .practice-page .content-body { flex:1 1 auto; width:100%; max-width:100%; min-width:0; min-height:0; overflow-x:hidden; overflow-y:auto; overscroll-behavior-y:contain; }
+  .practice-page .practice-question-panel,
+  .practice-page .practice-question-card,
+  .practice-page .practice-question-copy { width:100%; max-width:100%; min-width:0; box-sizing:border-box; }
+  .practice-page .practice-question-copy { overflow-wrap:anywhere; }
+  .practice-page .practice-question-copy img { max-width:100%; height:auto; }
+  .practice-page .practice-question-copy .rich-table-scroll { width:100%; max-width:100%; overflow-x:auto; touch-action:pan-x; }
+  .practice-page .practice-navigation { position:static; flex:none; margin-top:12px; padding:10px 0 calc(8px + env(safe-area-inset-bottom)); background:var(--bg); }
+}
+
 /* Test Results screen follows the supplied Screen 23 reference. */
 .test-results-page { flex:1; min-height:0; gap:16px; padding-bottom:calc(88px + env(safe-area-inset-bottom)); }
 .test-results-page .content-body { gap:0; }
