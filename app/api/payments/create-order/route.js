@@ -2,6 +2,7 @@ import { randomUUID } from "crypto";
 import { authorizeAppUser } from "../../../../lib/supabase/user-server";
 import { getRazorpay } from "../../../../lib/razorpay/server";
 import { adminResponse } from "../../../../lib/supabase/admin-server";
+import { resolveActivePaidMembership } from "../../../../lib/membership/resolve";
 
 export const runtime = "nodejs";
 
@@ -12,6 +13,41 @@ export async function POST(request) {
   let body;
   try { body = await request.json(); } catch { return adminResponse({ error: "Choose a membership plan." }, 400); }
   if (!body?.planId) return adminResponse({ error: "Choose a membership plan." }, 400);
+
+  const [{ data: memberships, error: membershipError }, { data: payments, error: paymentsError }] = await Promise.all([
+    auth.database.from("memberships")
+      .select("id,status,starts_at,ends_at,plan_id,created_at")
+      .eq("user_id", auth.profileId)
+      .order("created_at", { ascending: false }).limit(10),
+    auth.database.from("membership_payments")
+      .select("plan_id,status,paid_at")
+      .eq("user_id", auth.profileId)
+      .in("status", ["paid", "captured", "success"])
+      .order("paid_at", { ascending: false }).limit(50),
+  ]);
+  if (membershipError || paymentsError) {
+    console.error("[payments/create-order] Could not verify existing membership", {
+      membershipCode: membershipError?.code,
+      paymentsCode: paymentsError?.code,
+    });
+    return adminResponse({ error: "Could not verify your current membership. Refresh membership status and try again." }, 503);
+  }
+  const membershipPlanIds = [...new Set((memberships || []).map((item) => item.plan_id).filter(Boolean))];
+  let existingPlans = [];
+  if (membershipPlanIds.length) {
+    const { data, error } = await auth.database.from("membership_plans").select("id,name,period")
+      .in("id", membershipPlanIds);
+    if (error) {
+      console.error("[payments/create-order] Could not load current membership plan", { code: error.code });
+      return adminResponse({ error: "Could not verify your current membership. Refresh membership status and try again." }, 503);
+    }
+    existingPlans = data || [];
+  }
+  const activeMembership = resolveActivePaidMembership(memberships || [], payments || [], existingPlans);
+  if (activeMembership) {
+    const planName = activeMembership.plan?.name || activeMembership.plan_key || "current";
+    return adminResponse({ error: `You are already subscribed to the ${planName} plan.`, alreadySubscribed: true, planName }, 409);
+  }
 
   const { data: plan, error: planError } = await auth.database
     .from("membership_plans")
