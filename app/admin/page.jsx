@@ -527,9 +527,45 @@ export default function AdminPage() {
 
         <section className="admin-card" id="home-note"><div className="admin-card-heading"><span className="admin-card-icon">✦</span><div><h2>Home screen note</h2><p>Change the note heading and message shown on every user’s home screen.</p></div></div><form className="admin-home-note-form" onSubmit={saveHomeNote}><label>Heading<input value={homeNote.heading} onChange={(event) => setHomeNote({ ...homeNote, heading: event.target.value })} maxLength={100} required /></label><label>Subheading<input value={homeNote.subtitle} onChange={(event) => setHomeNote({ ...homeNote, subtitle: event.target.value })} maxLength={160} /></label><label>Message<textarea value={homeNote.text} onChange={(event) => setHomeNote({ ...homeNote, text: event.target.value })} maxLength={500} rows={3} required /></label><button className="admin-button primary" type="submit" disabled={homeNoteBusy}>{homeNoteBusy ? "Saving…" : "Save home note"}</button></form></section>
 
-        <section className="admin-card" id="notifications"><div className="admin-card-heading"><span className="admin-card-icon">♧</span><div><h2>Send a push notification</h2><p>Send an in-app announcement to every account. Users who enable browser notifications will also receive it as a push.</p></div></div><form className="admin-notification-form" onSubmit={sendAnnouncement}><label>Title<input value={announcement.title} onChange={(event) => setAnnouncement({ ...announcement, title: event.target.value })} maxLength={120} required placeholder="e.g. New practice set available" /></label><label>Message<textarea value={announcement.body} onChange={(event) => setAnnouncement({ ...announcement, body: event.target.value })} maxLength={500} rows={3} required placeholder="Write a short announcement for all users" /></label><label>When opened<input value={announcement.url} onChange={(event) => setAnnouncement({ ...announcement, url: event.target.value })} maxLength={300} placeholder="/" /></lab
+        <section className="admin-card" id="notifications">
+          <div className="admin-card-heading">
+            <span className="admin-card-icon">♧</span>
+            <div>
+              <h2>Send a push notification</h2>
+              <p>Send an in-app announcement to every account. Users who enable browser notifications will also receive it as a push.</p>
+            </div>
+          </div>
+          <form className="admin-notification-form" onSubmit={sendAnnouncement}>
+            <label>Title<input value={announcement.title} onChange={(event) => setAnnouncement({ ...announcement, title: event.target.value })} maxLength={120} required placeholder="e.g. New practice set available" /></label>
+            <label>Message<textarea value={announcement.body} onChange={(event) => setAnnouncement({ ...announcement, body: event.target.value })} maxLength={500} rows={3} required placeholder="Write a short announcement for all users" /></label>
+            <label>When opened<input value={announcement.url} onChange={(event) => setAnnouncement({ ...announcement, url: event.target.value })} maxLength={300} placeholder="/" /></label>
+            <button className="admin-button primary" type="submit" disabled={announcementBusy}>{announcementBusy ? "Sending…" : "Send to all users"}</button>
+          </form>
+        </section>
 
-        <section className="admin-card admin-music-card"><div className="admin-card-heading"><span className="admin-card-icon">♫</span><div><h2>Focus music</h2><p>Choose the audio played in the app and set its volume.</p></div></div><div className="admin-music-controls"><label className="admin-music-enabled"><input type="checkbox" checked={musicSettings.enabled} onChange={(event) => setMusicSettings({ ...musicSettings, enabled: event.target.checked })} />Enable background music</label><label>Built-in track<select value={BUILT_IN_MUSIC.some((track) => track.url === musicSettings.trackUrl) ? musicSettings.trackUrl : "custom"} onChange={(event) => { if (event.target.value !== "custom") setMusicSettings({ ...musicSettings, trackUrl: event.target.value }); }}><option value="/audio/cloud-soft-focus.wav">Cloud Focus</option><option value="/audio/cloud-evening-piano.wav">Evening Piano</option><option value="/audio/pyq-focus.wav">Classic Focus</option><option value="custom">Custom audio URL</op
+        <section className="admin-card admin-music-card">
+          <div className="admin-card-heading">
+            <span className="admin-card-icon">♫</span>
+            <div><h2>Focus music</h2><p>Choose the audio played in the app and set its volume.</p></div>
+          </div>
+          <div className="admin-music-controls">
+            <label className="admin-music-enabled">
+              <input type="checkbox" checked={musicSettings.enabled} onChange={(event) => setMusicSettings({ ...musicSettings, enabled: event.target.checked })} />
+              Enable background music
+            </label>
+            <label>Built-in track
+              <select value={BUILT_IN_MUSIC.some((track) => track.url === musicSettings.trackUrl) ? musicSettings.trackUrl : "custom"} onChange={(event) => { if (event.target.value !== "custom") setMusicSettings({ ...musicSettings, trackUrl: event.target.value }); }}>
+                <option value="/audio/cloud-soft-focus.wav">Cloud Focus</option>
+                <option value="/audio/cloud-evening-piano.wav">Evening Piano</option>
+                <option value="/audio/pyq-focus.wav">Classic Focus</option>
+                <option value="custom">Custom audio URL</option>
+              </select>
+            </label>
+            <label>Audio file URL<input value={musicSettings.trackUrl} onChange={(event) => setMusicSettings({ ...musicSettings, trackUrl: event.target.value })} placeholder="/audio/pyq-focus.wav or https://…" /></label>
+            <label>Volume <span>{Math.round(Number(musicSettings.volume) * 100)}%</span><input type="range" min="0" max="1" step="0.01" value={musicSettings.volume} onChange={(event) => setMusicSettings({ ...musicSettings, volume: Number(event.target.value) })} /></label>
+            <button type="button" className="admin-button primary" onClick={saveMusicSettings} disabled={musicBusy}>{musicBusy ? "Saving…" : "Save music settings"}</button>
+          </div>
+        </section>
 
         <section className="admin-card admin-question-list" id="questions"><div className="admin-list-heading"><div><h2>Question sets</h2><p>Browse and edit every question stored in the production question bank.</p></div><button className="admin-button secondary" onClick={() => loadQuestions(page)} disabled={loading}>{loading ? "Refreshing…" : "Refresh"}</button></div>
           <form className="admin-filters" onSubmit={(event) => { event.preventDefault(); setAppliedFilters(filters); loadQuestions(0, false, filters); }}><input aria-label="Search questions or topics" placeholder="Search question, topic or exam" value={filters.q} onChange={(event) => setFilters({ ...filters, q: event.target.value })} /><input aria-label="Filter by subject" placeholder="Subject" value={filters.subject} onChange={(event) => setFilters({ ...filters, subject: event.target.value })} /><input aria-label="Filter by year" placeholder="Year" inputMode="numeric" maxLength={4} value={filters.year} onChange={(event) => setFilters({ ...filters, year: event.target.value.replace(/\D/g, "").slice(0, 4) })} /><button className="admin-button primary" type="submit" disabled={loading}>Apply filters</button><button className="admin-button secondary" type="button" onClick={() => { const empty = { q: "", subject: "", year: "" }; setFilters(empty); setAppliedFilters(empty); loadQuestions(0, f
