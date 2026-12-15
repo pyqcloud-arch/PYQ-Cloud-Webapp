@@ -707,10 +707,72 @@ export default function AdminPage() {
           </div>
         </section>
 
-        <section className="admin-card admin-reports-card" id="reports"><div className="admin-list-heading"><div><span className="admin-eyebrow">MODERATION QUEUE · {openReportCount} OPEN</span><h2>Question reports</h2><p>Reports submitted from the question menu appear here. Review, dismiss, or remove a question from the bank.</p></div><button className="admin-button secondary" onClick={loadReports} disabled={reportsBusy}>{reportsBusy ? "Refreshing…" : "Refresh reports"}</button></div>
+        <section className="admin-card admin-reports-card" id="reports">
+          <div className="admin-list-heading">
+            <div>
+              <span className="admin-eyebrow">MODERATION QUEUE · {openReportCount} OPEN</span>
+              <h2>Question reports</h2>
+              <p>Reports submitted from the question menu appear here. Review, dismiss, or remove a question from the bank.</p>
+            </div>
+            <button className="admin-button secondary" onClick={loadReports} disabled={reportsBusy}>
+              {reportsBusy ? "Refreshing…" : "Refresh reports"}
+            </button>
+          </div>
           {reportsError && <p className="admin-field-error" role="alert">{reportsError}</p>}
-          <div className="admin-report-toolbar"><div className="admin-report-filters" role="tablist" aria-label="Filter question reports">{[["open", `Open · ${openReportCount}`], ["resolved", `Resolved · ${reports.filter((report) => report.status === "resolved").length}`], ["dismissed", `Dismissed · ${reports.filter((report) => report.status === "dismissed").length}`], ["all", `All · ${reports.length}`]].map(([value, label]) => <button type="button" role="tab" aria-selected={reportFilter === value} className={reportFilter === value ? "active" : ""} key={value} onClick={() => setReportFilter(value)}>{label}</button>)}</div><span>{reports.length} total reports</span></div>
-          {visibleReports.length ? <div className="admin-report-list">{visibleReports.map((report) => <article className={`admin-report-row ${report.status}`} key={report.id}><div className="admin-report-status"><span className={`admin-report-pill ${report.status}`}>{report.status}</span><time dateTime={report.created_at}>{new Date(report.created_at).toLocaleString()}</time></div><div className="admin-report-question"><b>{report.question?.prompt || "Question was deleted"}</b><small>{report.question ? `${report.question.subject} · ${report.question.year} · ${report.question.topic}` : `Question ID ${report.question_id}`}</small></div><div className="admin-report-meta"><span>Reported by <b>{report.reporter?.full_name || report.reporter?.email || report.reporter?.phone || "User account"}</b></span><span>{report.reporter?.email || report.reporter?.phone || "Contact unavailable"}</span></div><div className="admin-report-actions">{report.question && <button className="admin-remove-button" dis
+          <div className="admin-report-toolbar">
+            <div className="admin-report-filters" role="tablist" aria-label="Filter question reports">
+              {[["open", `Open · ${openReportCount}`], ["resolved", `Resolved · ${reports.filter((report) => report.status === "resolved").length}`], ["dismissed", `Dismissed · ${reports.filter((report) => report.status === "dismissed").length}`], ["all", `All · ${reports.length}`]].map(([value, label]) => (
+                <button type="button" role="tab" aria-selected={reportFilter === value} className={reportFilter === value ? "active" : ""} key={value} onClick={() => setReportFilter(value)}>{label}</button>
+              ))}
+            </div>
+            <span>{reports.length} total reports</span>
+          </div>
+          {visibleReports.length ? (
+            <div className="admin-report-list">
+              {visibleReports.map((report) => (
+                <article className={`admin-report-row ${report.status}`} key={report.id}>
+                  <div className="admin-report-status">
+                    <span className={`admin-report-pill ${report.status}`}>{report.status}</span>
+                    <time dateTime={report.created_at}>{new Date(report.created_at).toLocaleString()}</time>
+                  </div>
+                  <div className="admin-report-question">
+                    <b>{report.question?.prompt || "Question was deleted"}</b>
+                    <small>{report.question ? `${report.question.subject} · ${report.question.year} · ${report.question.topic}` : `Question ID ${report.question_id}`}</small>
+                  </div>
+                  <div className="admin-report-meta">
+                    <span>Reported by <b>{report.reporter?.full_name || report.reporter?.email || report.reporter?.phone || "User account"}</b></span>
+                    <span>{report.reporter?.email || report.reporter?.phone || "Contact unavailable"}</span>
+                  </div>
+                  <div className="admin-report-actions">
+                    {report.status !== "resolved" && (
+                      <button className="admin-edit-button" disabled={reportsBusy} onClick={() => updateReportStatus(report, "resolved")}>
+                        Resolve
+                      </button>
+                    )}
+                    {report.status !== "dismissed" && (
+                      <button className="admin-button secondary" disabled={reportsBusy} onClick={() => updateReportStatus(report, "dismissed")}>
+                        Dismiss
+                      </button>
+                    )}
+                    {report.status !== "open" && (
+                      <button className="admin-button secondary" disabled={reportsBusy} onClick={() => updateReportStatus(report, "open")}>
+                        Reopen
+                      </button>
+                    )}
+                    {report.question && (
+                      <button className="admin-remove-button" disabled={busy} onClick={() => deleteReportedQuestion(report)}>
+                        Delete question
+                      </button>
+                    )}
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : (
+            <div className="admin-empty">
+              {reportsBusy ? "Loading reports…" : "No reports match this filter."}
+            </div>
+          )}
         </section>
 
         <section className="admin-card" id="plans">
@@ -735,7 +797,11 @@ export default function AdminPage() {
           </div> : <div className="admin-empty">{plansBusy ? "Loading plans…" : "No membership plans created yet."}</div>}
         </section>
 
-        <section className="admin-card" id="catalog"><div className="admin-list-heading"><div><h2>Practice subjects &amp; years</h2><p>Add or hide filters shown in Practice by Subject and Practice by Year. Removing an item preserves its questions.</p></div><button className="admin-button secondary" onClick={loadCatalog} disabled={catalogBusy}>{catalogBusy ? "Refreshing…" : "Refresh"}</button></div>
+        <section className="admin-card" id="catalog">
+          <div className="admin-list-heading">
+            <div><h2>Practice subjects &amp; years</h2><p>Add or hide filters shown in Practice by Subject and Practice by Year. Removing an item preserves its questions.</p></div>
+            <button className="admin-button secondary" onClick={loadCatalog} disabled={catalogBusy}>{catalogBusy ? "Refreshing…" : "Refresh"}</button>
+          </div>
           {catalogError && <p className="admin-field-error" role="alert">{catalogError}</p>}
           <div className="admin-catalog-forms">
             <form onSubmit={(event) => { event.preventDefault(); saveCatalogItem("subject", catalogDraft.subject); }}><label>Add subject<input value={catalogDraft.subject} onChange={(event) => setCatalogDraft({ ...catalogDraft, subject: event.target.value })} maxLength={120} placeholder="e.g. Ethics" /></label><button className="admin-button primary" type="submit" disabled={catalogBusy}>Add subject</button></form>
@@ -746,14 +812,98 @@ export default function AdminPage() {
           </div>
         </section>
 
-        <section className="admin-card" id="users"><div className="admin-list-heading"><div><h2>User accounts</h2><p>Review account contact details and change any account between user and admin.</p></div><button className="admin-button secondary" onClick={() => loadUsers(1)} disabled={usersBusy}>{usersBusy ? "Loading…" : "Load users"}</button></div>
+        <section className="admin-card" id="users">
+          <div className="admin-list-heading">
+            <div><h2>User accounts</h2><p>Review account contact details and change any account between user and admin.</p></div>
+            <button className="admin-button secondary" onClick={() => loadUsers(1)} disabled={usersBusy}>{usersBusy ? "Loading…" : "Load users"}</button>
+          </div>
           {usersError && <p className="admin-field-error" role="alert">{usersError}</p>}
-          <form className="admin-user-search" onSubmit={(event) => { event.preventDefault(); loadUsers(1, userSearch); }}><input aria-label="Search users" placeholder="Search name, email or phone" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} /><button className="admin-button primary" type="submit" disabled={usersBusy}>Search</button></form>
-          {editingUser && <form className="admin-user-edit" onSubmit={saveUserName}><div><b>Edit profile</b><small>{editingUser.email || editingUser.phone}</small></div><label>Full name<input value={editingUserName} onChange={(event) => setEditingUserName(event.target.value)} maxLength={80} required /></label><button className="admin-button primary" type="submit" disabled={usersBusy}>{usersBusy ? "Saving…" : "Save profile"}</button><button className="admin-button secondary" type="button" onClick={() => setEditingUser(null)}>Cancel</button></form>}
-          {users.length ? <div className="admin-table-wrap"><table className="admin-users-table"><thead><tr><th>User</th><th>Email</th><th>Mobile number</th><th>Role</th><th>Joined</th><th>Actions</th></tr></thead><tbody>{users.map((user) => { const isCurrentAdmin = Boolean((session?.user?.email && session.user.email === user.email) || (session?.user?.phone && session.user.phone === user.phone)); return <tr key={user.id}><td><b>{user.fullName || "Name not provided"}</b></td><td>{user.email || "—"}</td><td>{user.phone || "—"}</td><td><select className="admin-role-select" aria-label={`Role for ${user.fullName || user.email || user.phone || "user"}`} value={user.role} disabled={usersBusy} onChange={(event) => saveUserRole(user, event.target.value)}><option value="user">User</option><option value="admin">Admin</option></select>{isCurrentAdmin && user.role === "admin" && <small>Changing yourself to User will exit this panel</small>}</td><td>{user.createdAt ? new Date(user.createdAt).toLocal
-          {(users.length > 0 || usersPage > 1) && <div className="admin-pagination"><span>Page {usersPage}</span><div><button className="admin-button secondary" disabled={usersPage <= 1 || usersBusy} onClick={() => loadUsers(usersPage - 1)}>Previous</button><button className="admin-button secondary" disabled={!usersHasMore || usersBusy} onClick={() => loadUsers(usersPage + 1)}>Next</button></div></div>}
+          <form className="admin-user-search" onSubmit={(event) => { event.preventDefault(); loadUsers(1, userSearch); }}>
+            <input aria-label="Search users" placeholder="Search name, email or phone" value={userSearch} onChange={(event) => setUserSearch(event.target.value)} />
+            <button className="admin-button primary" type="submit" disabled={usersBusy}>Search</button>
+          </form>
+          {editingUser && (
+            <form className="admin-user-edit" onSubmit={saveUserName}>
+              <div><b>Edit profile</b><small>{editingUser.email || editingUser.phone}</small></div>
+              <label>Full name<input value={editingUserName} onChange={(event) => setEditingUserName(event.target.value)} maxLength={80} required /></label>
+              <button className="admin-button primary" type="submit" disabled={usersBusy}>{usersBusy ? "Saving…" : "Save profile"}</button>
+              <button className="admin-button secondary" type="button" onClick={() => setEditingUser(null)}>Cancel</button>
+            </form>
+          )}
+          {users.length ? (
+            <div className="admin-table-wrap">
+              <table className="admin-users-table">
+                <thead>
+                  <tr>
+                    <th>User</th>
+                    <th>Email</th>
+                    <th>Mobile number</th>
+                    <th>Role</th>
+                    <th>Joined</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {users.map((user) => {
+                    const isCurrentAdmin = Boolean((session?.user?.email && session.user.email === user.email) || (session?.user?.phone && session.user.phone === user.phone));
+                    return (
+                      <tr key={user.id}>
+                        <td><b>{user.fullName || "Name not provided"}</b></td>
+                        <td>{user.email || "—"}</td>
+                        <td>{user.phone || "—"}</td>
+                        <td>
+                          <select
+                            className="admin-role-select"
+                            aria-label={`Role for ${user.fullName || user.email || user.phone || "user"}`}
+                            value={user.role}
+                            disabled={usersBusy}
+                            onChange={(event) => saveUserRole(user, event.target.value)}
+                          >
+                            <option value="user">User</option>
+                            <option value="admin">Admin</option>
+                          </select>
+                          {isCurrentAdmin && user.role === "admin" && <small>Changing yourself to User will exit this panel</small>}
+                        </td>
+                        <td>{user.createdAt ? new Date(user.createdAt).toLocaleDateString() : "—"}</td>
+                        <td>
+                          <div className="admin-row-actions">
+                            <button
+                              className="admin-edit-button"
+                              disabled={usersBusy}
+                              onClick={() => { setEditingUser(user); setEditingUserName(user.fullName || ""); }}
+                            >
+                              Edit
+                            </button>
+                            <button
+                              className="admin-remove-button"
+                              disabled={usersBusy || user.isAdmin}
+                              onClick={() => removeUser(user)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="admin-empty">{usersBusy ? "Loading users…" : "No users found."}</div>
+          )}
+          {(users.length > 0 || usersPage > 1) && (
+            <div className="admin-pagination">
+              <span>Page {usersPage}</span>
+              <div>
+                <button className="admin-button secondary" disabled={usersPage <= 1 || usersBusy} onClick={() => loadUsers(usersPage - 1)}>Previous</button>
+                <button className="admin-button secondary" disabled={!usersHasMore || usersBusy} onClick={() => loadUsers(usersPage + 1)}>Next</button>
+              </div>
+            </div>
+          )}
         </section>
-    <footer className="admin-footer">Question content is saved to the configured Supabase project. Admin actions require server-verified access.</footer>
+
+        <footer className="admin-footer">Question content is saved to the configured Supabase project. Admin actions require server-verified access.</footer>
       </section>
     </div>
   </main>;
