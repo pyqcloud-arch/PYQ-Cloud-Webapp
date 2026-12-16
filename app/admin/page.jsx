@@ -623,7 +623,64 @@ export default function AdminPage() {
           <div className="admin-impact-records"><div className="admin-list-heading"><div><h3>Monthly donation records</h3><p>{socialImpact.donations.length} published record{socialImpact.donations.length === 1 ? "" : "s"}. Records are stored in the existing app settings data.</p></div></div>
             <form className="admin-social-impact-settings" id="social-impact-record-form" onSubmit={saveSocialImpactDonation}>
               <h4>{socialImpactEditingDonation ? "Edit monthly record" : "Add monthly record"}</h4>
-              <div className="admin-impact-content-grid"><label>Donation date<input type="date" value={socialImpactDonation.date} onChange={(event) => { const value = event.target.value; const parsed = value ? new Date(`${value}T00:00:00`) : null; setSocialImpactDonation({ ...socialImpactDonation, date: value, ...(parsed && !Number.isNaN(parsed.getTime()) ? { month: parsed.getMonth() + 1, year: parsed.getFullYear() } : {}) }); }} required /></label><label>Month<select value={socialImpactDonation.month} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, month: Number(event.target.value) })}>{Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>{new Date(2020, index, 1).toLocaleDateString("en-IN", { month: "long" })}</option>)}</select></label><label>Year<input type="number" min="2000" max="2100" value={socialImpactDonation.year} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, year: Number(event.target.value) })} 
+              <div className="admin-impact-content-grid">
+                <label>
+                  Donation date
+                  <input
+                    type="date"
+                    value={socialImpactDonation.date}
+                    onChange={(event) => {
+                      const date = event.target.value;
+                      const parsed = date ? new Date(`${date}T00:00:00`) : null;
+                      setSocialImpactDonation((current) => ({
+                        ...current,
+                        date,
+                        ...(parsed && !Number.isNaN(parsed.getTime())
+                          ? { month: parsed.getMonth() + 1, year: parsed.getFullYear() }
+                          : {}),
+                      }));
+                    }}
+                    required
+                  />
+                </label>
+                <label>
+                  Month
+                  <select
+                    value={socialImpactDonation.month}
+                    onChange={(event) => setSocialImpactDonation((current) => ({ ...current, month: Number(event.target.value) }))}
+                  >
+                    {Array.from({ length: 12 }, (_, index) => (
+                      <option key={index + 1} value={index + 1}>
+                        {new Date(2020, index, 1).toLocaleDateString("en-IN", { month: "long" })}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Year
+                  <input
+                    type="number"
+                    min="2000"
+                    max="2100"
+                    value={socialImpactDonation.year}
+                    onChange={(event) => setSocialImpactDonation((current) => ({ ...current, year: Number(event.target.value) }))}
+                    required
+                  />
+                </label>
+                <label>
+                  Donation amount (INR)
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    max="1000000000"
+                    value={socialImpactDonation.amount}
+                    onChange={(event) => setSocialImpactDonation((current) => ({ ...current, amount: event.target.value }))}
+                    required
+                    placeholder="Actual amount donated"
+                  />
+                </label>
+              </div>
               <label>Donation title / purpose<input maxLength={120} value={socialImpactDonation.purpose} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, purpose: event.target.value })} required placeholder="What the donation supported" /></label>
               <label>Description<textarea maxLength={1500} rows={3} value={socialImpactDonation.description} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, description: event.target.value })} placeholder="Additional details about this month's contribution" /></label>
               <label>Monthly Founder’s Comment<textarea maxLength={1500} rows={3} value={socialImpactDonation.founderComment} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, founderComment: event.target.value })} placeholder="Optional comment for this donation month" /></label>
