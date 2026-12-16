@@ -79,8 +79,7 @@ export default function AdminPage() {
   const [socialImpact, setSocialImpact] = useState(DEFAULT_SOCIAL_IMPACT);
   const [socialImpactBusy, setSocialImpactBusy] = useState(false);
   const [socialImpactError, setSocialImpactError] = useState("");
-  const [socialImpactDonation, setSocialImpactDonation] = useState(() => ({ id: "", date: new Date().toISOString().slice(0, 10), month: new Date().getMonth() + 1, year: new Date().getFullYear(), amount: "", purpose: "", description: "", founderComment: "", googleDriveUrl: "", receipts: [] }));
-  const [socialImpactReceiptFiles, setSocialImpactReceiptFiles] = useState([]);
+  const [socialImpactDonation, setSocialImpactDonation] = useState(() => ({ id: "", month: new Date().getMonth() + 1, year: new Date().getFullYear(), amount: "", purpose: "", description: "", founderComment: "", googleDriveUrl: "", receipts: [] }));
   const [socialImpactEditingDonation, setSocialImpactEditingDonation] = useState(false);
   const [catalog, setCatalog] = useState({ subjects: [], years: [] });
   const [catalogBusy, setCatalogBusy] = useState(false);
@@ -196,34 +195,25 @@ export default function AdminPage() {
 
   const resetSocialImpactDonation = () => {
     const today = new Date();
-    setSocialImpactEditingDonation(false); setSocialImpactReceiptFiles([]);
-    setSocialImpactDonation({ id: "", date: today.toISOString().slice(0, 10), month: today.getMonth() + 1, year: today.getFullYear(), amount: "", purpose: "", description: "", founderComment: "", googleDriveUrl: "", receipts: [] });
+    setSocialImpactEditingDonation(false);
+    setSocialImpactDonation({ id: "", month: today.getMonth() + 1, year: today.getFullYear(), amount: "", purpose: "", description: "", founderComment: "", googleDriveUrl: "", receipts: [] });
   };
 
   const editSocialImpactDonation = (record) => {
-    setSocialImpactEditingDonation(true); setSocialImpactReceiptFiles([]);
+    setSocialImpactEditingDonation(true);
     setSocialImpactDonation({ ...record, amount: String(record.amountPaise / 100), receipts: record.receipts || [] });
     document.getElementById("social-impact-record-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   const saveSocialImpactDonation = async (event) => {
     event.preventDefault(); setSocialImpactBusy(true); setSocialImpactError("");
-    const uploaded = [];
     try {
-      const receipts = [...socialImpactDonation.receipts];
-      if (receipts.length + socialImpactReceiptFiles.length > 8) throw new Error("A monthly record can have up to eight receipts.");
-      for (const file of socialImpactReceiptFiles) {
-        const data = new FormData(); data.set("file", file);
-        const result = await request("/api/admin/social-impact/receipts", { method: "POST", body: data });
-        receipts.push(result.receipt); uploaded.push(result.receipt.path);
-      }
-      const date = socialImpactDonation.date;
       const record = {
         id: socialImpactDonation.id || (globalThis.crypto?.randomUUID?.() || `impact-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`),
-        date, month: Number(socialImpactDonation.month), year: Number(socialImpactDonation.year),
+        month: Number(socialImpactDonation.month), year: Number(socialImpactDonation.year),
         amountPaise: Math.round(Number(socialImpactDonation.amount) * 100),
         purpose: socialImpactDonation.purpose.trim(), description: socialImpactDonation.description.trim(),
-        founderComment: socialImpactDonation.founderComment.trim(), googleDriveUrl: socialImpactDonation.googleDriveUrl.trim(), receipts,
+        founderComment: socialImpactDonation.founderComment.trim(), googleDriveUrl: socialImpactDonation.googleDriveUrl.trim(), receipts: socialImpactDonation.receipts || [],
       };
       const next = { ...socialImpact, donations: [...socialImpact.donations.filter((item) => item.id !== record.id), record] };
       const result = await request("/api/admin/social-impact", { method: "PUT", body: JSON.stringify(next) });
@@ -231,12 +221,11 @@ export default function AdminPage() {
       resetSocialImpactDonation(); setNotice("Monthly donation record saved and published.");
     } catch (error) {
       setSocialImpactError(error.message);
-      await Promise.all(uploaded.map((path) => request("/api/admin/social-impact/receipts", { method: "DELETE", body: JSON.stringify({ path }) }).catch(() => {})));
     } finally { setSocialImpactBusy(false); }
   };
 
   const deleteSocialImpactDonation = async (record) => {
-    if (!window.confirm(`Delete the ${new Date(`${record.date}T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })} donation record and its receipts?`)) return;
+    if (!window.confirm(`Delete the ${new Date(Number(record.year), Number(record.month) - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" })} donation record?`)) return;
     setSocialImpactBusy(true); setSocialImpactError("");
     try {
       const result = await request("/api/admin/social-impact", { method: "PUT", body: JSON.stringify({ ...socialImpact, donations: socialImpact.donations.filter((item) => item.id !== record.id) }) });
@@ -244,8 +233,6 @@ export default function AdminPage() {
     } catch (error) { setSocialImpactError(error.message); }
     finally { setSocialImpactBusy(false); }
   };
-
-  const removeSocialImpactReceipt = (path) => setSocialImpactDonation((current) => ({ ...current, receipts: current.receipts.filter((receipt) => receipt.path !== path) }));
 
   const loadReports = useCallback(async () => {
     setReportsBusy(true);
@@ -625,25 +612,6 @@ export default function AdminPage() {
               <h4>{socialImpactEditingDonation ? "Edit monthly record" : "Add monthly record"}</h4>
               <div className="admin-impact-content-grid">
                 <label>
-                  Donation date
-                  <input
-                    type="date"
-                    value={socialImpactDonation.date}
-                    onChange={(event) => {
-                      const date = event.target.value;
-                      const parsed = date ? new Date(`${date}T00:00:00`) : null;
-                      setSocialImpactDonation((current) => ({
-                        ...current,
-                        date,
-                        ...(parsed && !Number.isNaN(parsed.getTime())
-                          ? { month: parsed.getMonth() + 1, year: parsed.getFullYear() }
-                          : {}),
-                      }));
-                    }}
-                    required
-                  />
-                </label>
-                <label>
                   Month
                   <select
                     value={socialImpactDonation.month}
@@ -685,12 +653,9 @@ export default function AdminPage() {
               <label>Description<textarea maxLength={1500} rows={3} value={socialImpactDonation.description} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, description: event.target.value })} placeholder="Additional details about this month's contribution" /></label>
               <label>Monthly Founder’s Comment<textarea maxLength={1500} rows={3} value={socialImpactDonation.founderComment} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, founderComment: event.target.value })} placeholder="Optional comment for this donation month" /></label>
               <label>Google Drive records link (optional)<input type="url" inputMode="url" maxLength={1000} value={socialImpactDonation.googleDriveUrl || ""} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, googleDriveUrl: event.target.value })} placeholder="https://drive.google.com/file/d/…" /></label>
-              <label className="admin-impact-receipt-picker">PDF receipts only (optional, up to 8 files, 4 MB each)<input type="file" accept="application/pdf,.pdf" multiple onChange={(event) => setSocialImpactReceiptFiles(Array.from(event.target.files || []))} /></label>
-              {socialImpactDonation.receipts.length > 0 && <div className="admin-impact-receipt-list"><b>Attached receipts</b>{socialImpactDonation.receipts.map((receipt) => <span key={receipt.path}>{receipt.name}<button type="button" onClick={() => removeSocialImpactReceipt(receipt.path)}>Remove</button></span>)}</div>}
-              {socialImpactReceiptFiles.length > 0 && <p>{socialImpactReceiptFiles.length} new receipt file{socialImpactReceiptFiles.length === 1 ? "" : "s"} selected.</p>}
               <div className="admin-impact-form-actions"><button className="admin-button primary" type="submit" disabled={socialImpactBusy}>{socialImpactBusy ? "Saving…" : socialImpactEditingDonation ? "Update monthly record" : "Publish monthly record"}</button>{socialImpactEditingDonation && <button className="admin-button secondary" type="button" onClick={resetSocialImpactDonation} disabled={socialImpactBusy}>Cancel edit</button>}</div>
             </form>
-            {socialImpact.donations.length ? <div className="admin-impact-record-list">{socialImpact.donations.map((record) => <article key={record.id}><div><b>{new Date(`${record.date}T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })} · ₹{(record.amountPaise / 100).toLocaleString("en-IN")}</b><small>{record.purpose} · {record.receipts.length} receipt{record.receipts.length === 1 ? "" : "s"}</small></div><div><button className="admin-edit-button" type="button" onClick={() => editSocialImpactDonation(record)}>Edit</button><button className="admin-remove-button" type="button" onClick={() => deleteSocialImpactDonation(record)} disabled={socialImpactBusy}>Delete</button></div></article>)}</div> : <div className="admin-empty">No donation records have been published yet.</div>}
+            {socialImpact.donations.length ? <div className="admin-impact-record-list">{socialImpact.donations.map((record) => <article key={record.id}><div><b>{new Date(Number(record.year), Number(record.month) - 1, 1).toLocaleDateString("en-IN", { month: "long", year: "numeric" })} · ₹{(record.amountPaise / 100).toLocaleString("en-IN")}</b><small>{record.purpose}</small></div><div><button className="admin-edit-button" type="button" onClick={() => editSocialImpactDonation(record)}>Edit</button><button className="admin-remove-button" type="button" onClick={() => deleteSocialImpactDonation(record)} disabled={socialImpactBusy}>Delete</button></div></article>)}</div> : <div className="admin-empty">No donation records have been published yet.</div>}
           </div>
         </section>
 
