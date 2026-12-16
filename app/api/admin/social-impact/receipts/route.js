@@ -9,10 +9,10 @@ export async function POST(request) {
   const auth = await authorizeAdmin(request);
   if (auth.error) return auth.error;
   let form;
-  try { form = await request.formData(); } catch { return adminResponse({ error: "Choose a PDF or image receipt to upload." }, 400); }
+  try { form = await request.formData(); } catch { return adminResponse({ error: "Choose a PDF receipt to upload." }, 400); }
   const file = form.get("file");
   if (!file || typeof file === "string" || typeof file.arrayBuffer !== "function") return adminResponse({ error: "Choose a receipt file." }, 400);
-  if (!SOCIAL_IMPACT_RECEIPT_TYPES.includes(file.type)) return adminResponse({ error: "Receipts must be PDF, JPEG, PNG, or WebP files." }, 400);
+  if (!SOCIAL_IMPACT_RECEIPT_TYPES.includes(file.type)) return adminResponse({ error: "Only PDF receipts are supported. You may also add a Google Drive share link." }, 400);
   if (!file.size || file.size > SOCIAL_IMPACT_RECEIPT_MAX_BYTES) return adminResponse({ error: "Receipt files must be smaller than 4 MB." }, 400);
   const safeName = file.name.normalize("NFKD").replace(/[^a-zA-Z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(-120) || "receipt";
   const path = `social-impact/${Date.now()}-${randomUUID()}-${safeName}`;
