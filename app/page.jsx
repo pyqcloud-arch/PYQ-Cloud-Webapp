@@ -1135,7 +1135,7 @@ export default function Page() {
             setAccountPhone(firebaseProfile.phone);
             setAuthError("");
             loadAvatar(firebaseProfile);
-            if (new URLSearchParams(window.location.search).get("next") === "/admin") {
+            if (new URLSearchParams(window.location.search).get("next") === "/admin" || firebaseProfile.role === "admin") {
               window.location.replace("/admin");
               return;
             }
@@ -1174,7 +1174,7 @@ export default function Page() {
         setProfileName(resolvedSessionUser?.user_metadata?.full_name ?? "");
         setAccountEmail(resolvedSessionUser?.email ?? "");
         setAccountPhone(resolvedSessionUser?.phone ?? "");
-        if (resolvedSessionUser && new URLSearchParams(window.location.search).get("next") === "/admin") window.location.replace("/admin");
+        if (resolvedSessionUser && (new URLSearchParams(window.location.search).get("next") === "/admin" || resolvedSessionUser.role === "admin")) window.location.replace("/admin");
         else if (resolvedSessionUser) {
           const landingScreen = requestedScreen === "Reset Password" ? "Reset Password" : authenticatedLandingScreen(resolvedSessionUser);
           if (landingScreen === "Account Settings") { setAccountEditing(true); resetNavigation(landingScreen); }
@@ -1202,13 +1202,16 @@ export default function Page() {
           const role = await getSupabaseProfileRole(nextUser.id);
           if (!active) return;
           setUser((current) => current?.id === nextUser.id ? { ...current, role } : current);
+          if (_event === "SIGNED_IN") {
+            if (role === "admin") { window.location.replace("/admin"); return; }
+            const landingScreen = authenticatedLandingScreen({ ...nextUser, role });
+            if (landingScreen === "Account Settings") setAccountEditing(true);
+            resetNavigation(landingScreen);
+          }
         }, 0);
         if (_event === "PASSWORD_RECOVERY") resetNavigation("Reset Password");
         else if (_event === "SIGNED_IN") {
           if (new URLSearchParams(window.location.search).get("next") === "/admin") { window.location.replace("/admin"); return; }
-          const landingScreen = authenticatedLandingScreen(nextUser);
-          if (landingScreen === "Account Settings") setAccountEditing(true);
-          resetNavigation(landingScreen);
         }
         else if (_event === "SIGNED_OUT") { membershipCacheRef.current = { userId: null, expiresAt: 0, access: null, membership: null, promise: null }; setMembershipAccess({ eligible: false, status: "free", plan: null, endsAt: null }); void clearAppSnapshot(); resetNavigation("Welcome"); }
         if (_event === "SIGNED_OUT") cacheWriteAllowedRef.current = false;
@@ -1873,17 +1876,24 @@ export default function Page() {
       const result = authMode === "signup"
         ? await supabase.auth.signUp({ email, password, options: { emailRedirectTo: `${window.location.origin}/` } })
         : await supabase.auth.signInWithPassword({ email, password });
-      setAuthBusy(false);
-      if (result.error) return setAuthError(result.error.message);
+      if (result.error) { setAuthBusy(false); return setAuthError(result.error.message); }
       if (authMode === "signup" && !result.data.session) {
+        setAuthBusy(false);
         setAuthNotice(`We sent a confirmation link to ${email}. Open it to activate your account, then come back here to sign in.`);
         go("Auth Confirmation");
         return;
       }
+      const signedInUser = result.data.user;
+      const role = signedInUser ? await getSupabaseProfileRole(signedInUser.id) : "user";
+      const resolvedUser = signedInUser ? { ...signedInUser, role } : null;
+      if (resolvedUser) setUser(resolvedUser);
       setAuthEmail(email);
+      setAuthBusy(false);
       setToast(authMode === "signup" ? "Account created" : "You’re signed in");
-      if (new URLSearchParams(window.location.search).get("next") === "/admin") { window.location.replace("/admin"); return; }
-      go(authMode === "signup" ? "About You" : "Home");
+      if (new URLSearchParams(window.location.search).get("next") === "/admin" || role === "admin") { window.location.replace("/admin"); return; }
+      const landingScreen = authenticatedLandingScreen(resolvedUser);
+      if (landingScreen === "Account Settings") setAccountEditing(true);
+      resetNavigation(landingScreen);
     } catch (error) {
       console.error("[auth] Authentication failed", { code: error?.code, message: error?.message });
       setAuthBusy(false);
