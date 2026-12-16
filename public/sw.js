@@ -1,4 +1,4 @@
-const CACHE_NAME = "pyq-cloud-shell-v12";
+const CACHE_NAME = "pyq-cloud-shell-v13";
 const APP_SHELL = [
   "/",
   "/manifest.json",
