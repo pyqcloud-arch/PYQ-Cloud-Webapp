@@ -3315,10 +3315,13 @@ html, body { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", 
 .impact-records-button,.impact-records-placeholder { grid-column: 3; }
 .impact-records-button { min-height: 38px; padding: 0 10px; border: 1px solid #3a2a54; border-radius: 9px; background: #1b1726; font-size: 12px; }
 .impact-records-button:hover { border-color: #a879ff; background: #251b36; }
+.impact-records-icon { display: inline-flex; align-items: center; justify-content: center; }
+.impact-records-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .impact-records-placeholder { color: var(--tertiary); font-size: 11px; white-space: nowrap; }
 .impact-chevron { grid-column: 4; width: 40px; height: 40px; border: 1px solid #34384a; border-radius: 50%; background: #171a27; color: #d7baff; font-size: 26px; line-height: 1; transition: transform .18s ease,background .18s ease,border-color .18s ease; }
 .impact-chevron:hover { border-color: #9a66ed; background: #251b38; }
-.impact-donation.expanded .impact-chevron span { display: inline-block; transform: translateY(2px); }
+.impact-chevron svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; transition: transform .18s ease; }
+.impact-donation.expanded .impact-chevron svg { transform: rotate(180deg); }
 .impact-donation-details { padding: 0 13px 12px; border-top: 1px solid #282a37; color: var(--secondary); font-size: 11px; line-height: 1.5; }
 .impact-donation-details > p { margin: 9px 0; }
 .impact-donation-details blockquote { margin: 10px 0; padding: 10px; border: 1px solid #272b3a; border-radius: 9px; background: #141520; }
@@ -3348,15 +3351,16 @@ html, body { font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", 
 .admin-impact-receipt-list { display: flex; flex-direction: column; gap: 7px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
 .admin-impact-receipt-list > span { display: flex; justify-content: space-between; gap: 12px; color: var(--secondary); font-size: 12px; }
 @media (max-width: 540px) {
-  .impact-donation-heading { grid-template-columns: minmax(0,1fr) 90px 38px; gap: 5px; padding: 7px 8px 7px 11px; }
+  .impact-donation-heading { grid-template-columns: minmax(0,1fr) 76px auto 34px; gap: 5px; padding: 7px 7px 7px 10px; }
   .impact-donation-toggle { grid-column: 1; grid-row: 1; }
   .impact-donation-amount { grid-column: 2; grid-row: 1; justify-self: center; font-size: 13px; }
-  .impact-records-button,.impact-records-placeholder { grid-column: 1 / 3; grid-row: 2; justify-self: start; min-height: 30px; margin: 0 0 2px; }
-  .impact-chevron { grid-column: 3; grid-row: 1 / 3; width: 38px; height: 38px; font-size: 25px; }
+  .impact-records-button,.impact-records-placeholder { grid-column: 3; grid-row: 1; justify-self: center; min-height: 34px; margin: 0; padding: 0 5px; gap: 4px; font-size: 10px; }
+  .impact-records-icon svg { width: 13px; height: 13px; }
+  .impact-chevron { grid-column: 4; grid-row: 1; width: 34px; height: 34px; }
+  .impact-chevron svg { width: 18px; height: 18px; }
   .impact-gallery-banner { flex-wrap: wrap; }
   .impact-gallery-banner > div:nth-child(2) { flex-basis: calc(100% - 55px); }
   .impact-gallery-banner > a,.impact-gallery-banner > button { margin-left: 50px; }
-  .impact-records-button span { display: inline; }
   .admin-impact-content-grid { grid-template-columns: 1fr; }
 }
 
