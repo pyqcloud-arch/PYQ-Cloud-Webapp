@@ -5,6 +5,7 @@ import { onAuthStateChanged, signOut as firebaseSignOut } from "firebase/auth";
 import { getFunctions, httpsCallable } from "firebase/functions";
 import { createClient } from "../../lib/supabase/client";
 import { getFirebaseApp, getFirebaseAuth } from "../../lib/firebase/client";
+import { DEFAULT_SOCIAL_IMPACT } from "../../lib/social-impact/schema";
 
 const BUILT_IN_MUSIC = [
   { label: "Cloud Focus", url: "/audio/cloud-soft-focus.wav" },
@@ -75,6 +76,12 @@ export default function AdminPage() {
   const [musicBusy, setMusicBusy] = useState(false);
   const [homeNote, setHomeNote] = useState({ heading: "A note for you", subtitle: "Today is a new day!", text: "Every question that you practice brings you one step closer to your dream." });
   const [homeNoteBusy, setHomeNoteBusy] = useState(false);
+  const [socialImpact, setSocialImpact] = useState(DEFAULT_SOCIAL_IMPACT);
+  const [socialImpactBusy, setSocialImpactBusy] = useState(false);
+  const [socialImpactError, setSocialImpactError] = useState("");
+  const [socialImpactDonation, setSocialImpactDonation] = useState(() => ({ id: "", date: new Date().toISOString().slice(0, 10), month: new Date().getMonth() + 1, year: new Date().getFullYear(), amount: "", purpose: "", description: "", founderComment: "", receipts: [] }));
+  const [socialImpactReceiptFiles, setSocialImpactReceiptFiles] = useState([]);
+  const [socialImpactEditingDonation, setSocialImpactEditingDonation] = useState(false);
   const [catalog, setCatalog] = useState({ subjects: [], years: [] });
   const [catalogBusy, setCatalogBusy] = useState(false);
   const [catalogError, setCatalogError] = useState("");
@@ -105,7 +112,7 @@ export default function AdminPage() {
     if (!accessToken) throw new Error("Sign in to continue.");
     const result = await fetch(url, {
       ...options,
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}`, ...options.headers },
+      headers: { ...(options.body instanceof FormData ? {} : { "Content-Type": "application/json" }), Authorization: `Bearer ${accessToken}`, ...options.headers },
       cache: "no-store",
     });
     const payload = await result.json().catch(() => ({}));
@@ -163,6 +170,78 @@ export default function AdminPage() {
     try { setHomeNote(await request("/api/admin/settings/home-note")); }
     catch (error) { setNotice(error.message); }
   }, [request]);
+
+  const loadSocialImpact = useCallback(async () => {
+    setSocialImpactBusy(true);
+    setSocialImpactError("");
+    try { setSocialImpact({ ...DEFAULT_SOCIAL_IMPACT, ...(await request("/api/admin/social-impact")) }); }
+    catch (error) { setSocialImpactError(error.message); }
+    finally { setSocialImpactBusy(false); }
+  }, [request]);
+
+  const saveSocialImpact = async (event) => {
+    event.preventDefault();
+    setSocialImpactBusy(true); setSocialImpactError("");
+    try {
+      const result = await request("/api/admin/social-impact", { method: "PUT", body: JSON.stringify(socialImpact) });
+      setSocialImpact({ ...DEFAULT_SOCIAL_IMPACT, ...result.settings });
+      setNotice("Social Impact content saved and published.");
+    } catch (error) { setSocialImpactError(error.message); }
+    finally { setSocialImpactBusy(false); }
+  };
+
+  const resetSocialImpactDonation = () => {
+    const today = new Date();
+    setSocialImpactEditingDonation(false); setSocialImpactReceiptFiles([]);
+    setSocialImpactDonation({ id: "", date: today.toISOString().slice(0, 10), month: today.getMonth() + 1, year: today.getFullYear(), amount: "", purpose: "", description: "", founderComment: "", receipts: [] });
+  };
+
+  const editSocialImpactDonation = (record) => {
+    setSocialImpactEditingDonation(true); setSocialImpactReceiptFiles([]);
+    setSocialImpactDonation({ ...record, amount: String(record.amountPaise / 100), receipts: record.receipts || [] });
+    document.getElementById("social-impact-record-form")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const saveSocialImpactDonation = async (event) => {
+    event.preventDefault(); setSocialImpactBusy(true); setSocialImpactError("");
+    const uploaded = [];
+    try {
+      const receipts = [...socialImpactDonation.receipts];
+      if (receipts.length + socialImpactReceiptFiles.length > 8) throw new Error("A monthly record can have up to eight receipts.");
+      for (const file of socialImpactReceiptFiles) {
+        const data = new FormData(); data.set("file", file);
+        const result = await request("/api/admin/social-impact/receipts", { method: "POST", body: data });
+        receipts.push(result.receipt); uploaded.push(result.receipt.path);
+      }
+      const date = socialImpactDonation.date;
+      const record = {
+        id: socialImpactDonation.id || (globalThis.crypto?.randomUUID?.() || `impact-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`),
+        date, month: Number(socialImpactDonation.month), year: Number(socialImpactDonation.year),
+        amountPaise: Math.round(Number(socialImpactDonation.amount) * 100),
+        purpose: socialImpactDonation.purpose.trim(), description: socialImpactDonation.description.trim(),
+        founderComment: socialImpactDonation.founderComment.trim(), receipts,
+      };
+      const next = { ...socialImpact, donations: [...socialImpact.donations.filter((item) => item.id !== record.id), record] };
+      const result = await request("/api/admin/social-impact", { method: "PUT", body: JSON.stringify(next) });
+      setSocialImpact({ ...DEFAULT_SOCIAL_IMPACT, ...result.settings });
+      resetSocialImpactDonation(); setNotice("Monthly donation record saved and published.");
+    } catch (error) {
+      setSocialImpactError(error.message);
+      await Promise.all(uploaded.map((path) => request("/api/admin/social-impact/receipts", { method: "DELETE", body: JSON.stringify({ path }) }).catch(() => {})));
+    } finally { setSocialImpactBusy(false); }
+  };
+
+  const deleteSocialImpactDonation = async (record) => {
+    if (!window.confirm(`Delete the ${new Date(`${record.date}T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })} donation record and its receipts?`)) return;
+    setSocialImpactBusy(true); setSocialImpactError("");
+    try {
+      const result = await request("/api/admin/social-impact", { method: "PUT", body: JSON.stringify({ ...socialImpact, donations: socialImpact.donations.filter((item) => item.id !== record.id) }) });
+      setSocialImpact({ ...DEFAULT_SOCIAL_IMPACT, ...result.settings }); setNotice("Monthly donation record deleted.");
+    } catch (error) { setSocialImpactError(error.message); }
+    finally { setSocialImpactBusy(false); }
+  };
+
+  const removeSocialImpactReceipt = (path) => setSocialImpactDonation((current) => ({ ...current, receipts: current.receipts.filter((receipt) => receipt.path !== path) }));
 
   const loadReports = useCallback(async () => {
     setReportsBusy(true);
@@ -357,6 +436,7 @@ export default function AdminPage() {
           await loadCatalog();
           await loadPlans();
           await loadHomeNote();
+          await loadSocialImpact();
           await loadReports();
         } catch {
           if (active) {
@@ -373,12 +453,12 @@ export default function AdminPage() {
       if (!data.session) {
         setStatus("blocked");
         setAuthError("Sign in with an authorized admin account to manage questions.");
-      } else { loadQuestions(0, true); loadCatalog(); loadPlans(); loadHomeNote(); loadReports(); }
+      } else { loadQuestions(0, true); loadCatalog(); loadPlans(); loadHomeNote(); loadReports(); loadSocialImpact(); }
     }).catch(() => {
       if (active) { setStatus("blocked"); setAuthError("Could not verify the current session. Please sign in again."); }
     });
     return () => { active = false; };
-  }, [loadQuestions, loadCatalog, loadPlans, loadHomeNote, loadReports, supabase, usesFirebaseAuth]);
+  }, [loadQuestions, loadCatalog, loadPlans, loadHomeNote, loadReports, loadSocialImpact, supabase, usesFirebaseAuth]);
 
   useEffect(() => { fetch("/api/settings/music", { cache: "no-store" }).then((response) => response.ok ? response.json() : null).then((settings) => { if (settings) setMusicSettings(settings); }).catch(() => {}); }, []);
 
@@ -496,7 +576,7 @@ export default function AdminPage() {
   return <main className="admin-screen">
     <header className="admin-topbar"><div className="admin-brand" aria-label="PYQ Cloud admin">PYQ <span>CLOUD</span></div><div className="admin-topbar-actions"><span>{session?.user?.email || session?.user?.phone}</span><button className="admin-button secondary" onClick={logoutAdmin}>Log out</button></div></header>
     <div className="admin-layout">
-      <aside className="admin-sidebar" aria-label="Admin sections"><small>WORKSPACE</small>{[["questions", "Question bank"], ["reports", "Question reports"], ["plans", "Membership plans"], ["catalog", "Subjects & years"], ["users", "User accounts"], ["notifications", "Push notifications"], ["home-note", "Home note"]].map(([sectionId, label]) => <button type="button" className={activeAdminSection === sectionId ? "active" : ""} key={sectionId} onClick={() => navigateAdminSection(sectionId)}>{label}{sectionId === "reports" && reports.filter((report) => report.status === "open").length > 0 && <span className="admin-nav-count">{reports.filter((report) => report.status === "open").length}</span>}</button>)}<span>Signed in as admin</span></aside>
+      <aside className="admin-sidebar" aria-label="Admin sections"><small>WORKSPACE</small>{[["questions", "Question bank"], ["reports", "Question reports"], ["plans", "Membership plans"], ["catalog", "Subjects & years"], ["users", "User accounts"], ["notifications", "Push notifications"], ["home-note", "Home note"], ["social-impact", "Social Impact / CSR"]].map(([sectionId, label]) => <button type="button" className={activeAdminSection === sectionId ? "active" : ""} key={sectionId} onClick={() => navigateAdminSection(sectionId)}>{label}{sectionId === "reports" && reports.filter((report) => report.status === "open").length > 0 && <span className="admin-nav-count">{reports.filter((report) => report.status === "open").length}</span>}</button>)}<span>Signed in as admin</span></aside>
       <section className="admin-content">
         <div className="admin-heading"><div><span className="admin-eyebrow">PYQ CLOUD · CONTROL CENTER</span><h1>Admin workspace</h1><p>Manage the question bank, moderation queue, practice catalogue and user access.</p></div><div className="admin-heading-actions"><span className="admin-live-indicator"><i /> Connected to Supabase</span><div className="admin-count"><strong>{questionCount.toLocaleString()}</strong><span>questions in bank</span></div></div></div>
         {notice && <div className="admin-notice" role="status">{notice}<button aria-label="Dismiss message" onClick={() => setNotice("")}>×</button></div>}
@@ -526,6 +606,31 @@ export default function AdminPage() {
         </div>
 
         <section className="admin-card" id="home-note"><div className="admin-card-heading"><span className="admin-card-icon">✦</span><div><h2>Home screen note</h2><p>Change the note heading and message shown on every user’s home screen.</p></div></div><form className="admin-home-note-form" onSubmit={saveHomeNote}><label>Heading<input value={homeNote.heading} onChange={(event) => setHomeNote({ ...homeNote, heading: event.target.value })} maxLength={100} required /></label><label>Subheading<input value={homeNote.subtitle} onChange={(event) => setHomeNote({ ...homeNote, subtitle: event.target.value })} maxLength={160} /></label><label>Message<textarea value={homeNote.text} onChange={(event) => setHomeNote({ ...homeNote, text: event.target.value })} maxLength={500} rows={3} required /></label><button className="admin-button primary" type="submit" disabled={homeNoteBusy}>{homeNoteBusy ? "Saving…" : "Save home note"}</button></form></section>
+
+        <section className="admin-card admin-social-impact" id="social-impact">
+          <div className="admin-list-heading"><div><h2>Social Impact / CSR management</h2><p>Manage the public impact page and publish real monthly donation records. Changes appear in the app after saving.</p></div><button className="admin-button secondary" type="button" onClick={loadSocialImpact} disabled={socialImpactBusy}>{socialImpactBusy ? "Loading…" : "Refresh"}</button></div>
+          {socialImpactError && <p className="admin-field-error" role="alert">{socialImpactError}</p>}
+          <form className="admin-social-impact-settings" onSubmit={saveSocialImpact}>
+            <label>Instagram profile URL<input type="url" inputMode="url" placeholder="https://www.instagram.com/your-profile/" value={socialImpact.instagramUrl} onChange={(event) => setSocialImpact({ ...socialImpact, instagramUrl: event.target.value })} /></label>
+            <div className="admin-impact-content-grid">{[["howItWorks", "How it works"], ["transparency", "100% Transparent"], ["partners", "Partner Organizations"]].map(([key, label]) => <fieldset key={key}><legend>{label}</legend><label>Heading<input maxLength={100} value={socialImpact.sections[key].title} onChange={(event) => setSocialImpact({ ...socialImpact, sections: { ...socialImpact.sections, [key]: { ...socialImpact.sections[key], title: event.target.value } } })} required /></label><label>Content<textarea maxLength={1000} rows={3} value={socialImpact.sections[key].body} onChange={(event) => setSocialImpact({ ...socialImpact, sections: { ...socialImpact.sections, [key]: { ...socialImpact.sections[key], body: event.target.value } } })} required /></label></fieldset>)}</div>
+            <fieldset><legend>Note from the Founder</legend><label>Heading<input maxLength={100} value={socialImpact.founder.title} onChange={(event) => setSocialImpact({ ...socialImpact, founder: { ...socialImpact.founder, title: event.target.value } })} required /></label><label>Message<textarea maxLength={2000} rows={5} value={socialImpact.founder.body} onChange={(event) => setSocialImpact({ ...socialImpact, founder: { ...socialImpact.founder, body: event.target.value } })} required /></label><div className="admin-impact-content-grid"><label>Sign-off<input maxLength={120} value={socialImpact.founder.signoff} onChange={(event) => setSocialImpact({ ...socialImpact, founder: { ...socialImpact.founder, signoff: event.target.value } })} /></label><label>Founder name<input maxLength={120} value={socialImpact.founder.name} onChange={(event) => setSocialImpact({ ...socialImpact, founder: { ...socialImpact.founder, name: event.target.value } })} /></label></div></fieldset>
+            <button className="admin-button primary" type="submit" disabled={socialImpactBusy}>{socialImpactBusy ? "Saving…" : "Save Social Impact content"}</button>
+          </form>
+          <div className="admin-impact-records"><div className="admin-list-heading"><div><h3>Monthly donation records</h3><p>{socialImpact.donations.length} published record{socialImpact.donations.length === 1 ? "" : "s"}. Records are stored in the existing app settings data.</p></div></div>
+            <form className="admin-social-impact-settings" id="social-impact-record-form" onSubmit={saveSocialImpactDonation}>
+              <h4>{socialImpactEditingDonation ? "Edit monthly record" : "Add monthly record"}</h4>
+              <div className="admin-impact-content-grid"><label>Donation date<input type="date" value={socialImpactDonation.date} onChange={(event) => { const value = event.target.value; const parsed = value ? new Date(`${value}T00:00:00`) : null; setSocialImpactDonation({ ...socialImpactDonation, date: value, ...(parsed && !Number.isNaN(parsed.getTime()) ? { month: parsed.getMonth() + 1, year: parsed.getFullYear() } : {}) }); }} required /></label><label>Month<select value={socialImpactDonation.month} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, month: Number(event.target.value) })}>{Array.from({ length: 12 }, (_, index) => <option key={index + 1} value={index + 1}>{new Date(2020, index, 1).toLocaleDateString("en-IN", { month: "long" })}</option>)}</select></label><label>Year<input type="number" min="2000" max="2100" value={socialImpactDonation.year} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, year: Number(event.target.value) })} 
+              <label>Donation title / purpose<input maxLength={120} value={socialImpactDonation.purpose} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, purpose: event.target.value })} required placeholder="What the donation supported" /></label>
+              <label>Description<textarea maxLength={1500} rows={3} value={socialImpactDonation.description} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, description: event.target.value })} placeholder="Additional details about this month's contribution" /></label>
+              <label>Monthly Founder’s Comment<textarea maxLength={1500} rows={3} value={socialImpactDonation.founderComment} onChange={(event) => setSocialImpactDonation({ ...socialImpactDonation, founderComment: event.target.value })} placeholder="Optional comment for this donation month" /></label>
+              <label className="admin-impact-receipt-picker">PDF or image receipts (up to 8 files, 4 MB each)<input type="file" accept="application/pdf,image/jpeg,image/png,image/webp" multiple onChange={(event) => setSocialImpactReceiptFiles(Array.from(event.target.files || []))} /></label>
+              {socialImpactDonation.receipts.length > 0 && <div className="admin-impact-receipt-list"><b>Attached receipts</b>{socialImpactDonation.receipts.map((receipt) => <span key={receipt.path}>{receipt.name}<button type="button" onClick={() => removeSocialImpactReceipt(receipt.path)}>Remove</button></span>)}</div>}
+              {socialImpactReceiptFiles.length > 0 && <p>{socialImpactReceiptFiles.length} new receipt file{socialImpactReceiptFiles.length === 1 ? "" : "s"} selected.</p>}
+              <div className="admin-impact-form-actions"><button className="admin-button primary" type="submit" disabled={socialImpactBusy}>{socialImpactBusy ? "Saving…" : socialImpactEditingDonation ? "Update monthly record" : "Publish monthly record"}</button>{socialImpactEditingDonation && <button className="admin-button secondary" type="button" onClick={resetSocialImpactDonation} disabled={socialImpactBusy}>Cancel edit</button>}</div>
+            </form>
+            {socialImpact.donations.length ? <div className="admin-impact-record-list">{socialImpact.donations.map((record) => <article key={record.id}><div><b>{new Date(`${record.date}T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" })} · ₹{(record.amountPaise / 100).toLocaleString("en-IN")}</b><small>{record.purpose} · {record.receipts.length} receipt{record.receipts.length === 1 ? "" : "s"}</small></div><div><button className="admin-edit-button" type="button" onClick={() => editSocialImpactDonation(record)}>Edit</button><button className="admin-remove-button" type="button" onClick={() => deleteSocialImpactDonation(record)} disabled={socialImpactBusy}>Delete</button></div></article>)}</div> : <div className="admin-empty">No donation records have been published yet.</div>}
+          </div>
+        </section>
 
         <section className="admin-card" id="notifications">
           <div className="admin-card-heading">
